@@ -17,6 +17,9 @@ from smart_overlay.pipeline import Events, Pipeline, cancel_answer
 
 
 class FakeGemini:
+    answer_model = "fake"
+    provider = "gemini"
+
     def __init__(self, on_chunk=lambda index: None):
         self.closed = False
         self._on_chunk = on_chunk
@@ -45,11 +48,11 @@ def setup(tmp_path):
 def test_stop_ends_the_stream_and_keeps_the_written_part(setup):
     runner, history = setup
     answer_ids = []
-    runner._events.question.connect(lambda answer_id, question: answer_ids.append(answer_id))
+    runner._events.question.connect(lambda answer_id, *rest: answer_ids.append(answer_id))
     chunks = []
     runner._events.answer_chunk.connect(lambda answer_id, chunk: chunks.append(chunk))
     fake = FakeGemini(lambda index: index == 2 and cancel_answer(answer_ids[0]))
-    runner._gemini = fake
+    runner._clients["gemini"] = fake
 
     runner._answer("Вопрос?", kind="manual")
 
@@ -62,24 +65,24 @@ def test_stop_ends_the_stream_and_keeps_the_written_part(setup):
 
 def test_finished_answer_is_not_marked_stopped(setup):
     runner, history = setup
-    runner._gemini = FakeGemini()
+    runner._clients["gemini"] = FakeGemini()
     runner._answer("Вопрос?", kind="manual")
     assert history.events()[0]["status"] == "answered"
     cancel_answer(10**9)  # уже закрытое окно: ничего не должно случиться
 
 
-def test_moving_a_window_keeps_the_gemini_client(setup):
+def test_moving_a_window_keeps_the_ai_client(setup):
     runner, _ = setup
-    client = runner._gemini = object()
+    client = runner._clients["gemini"] = object()
     moved = copy.deepcopy(runner._cfg)
     moved["answers"]["x"] = 100
     runner.update_config(moved)
-    assert runner._gemini is client
+    assert runner._clients["gemini"] is client
 
     changed = copy.deepcopy(moved)
     changed["gemini"]["answer_thinking"] = "high"
     runner.update_config(changed)
-    assert runner._gemini is not client
+    assert runner._clients.get("gemini") is not client
 
 
 class Server(ThreadingHTTPServer):
@@ -123,5 +126,33 @@ def test_closing_the_stream_drops_the_connection(monkeypatch):
         stream.close()
         assert server.dropped.wait(3), "сервер продолжил писать ответ после остановки"
         assert server.sent < 400
+    finally:
+        server.shutdown()
+
+
+class FlakyHandler(StreamHandler):
+    """Первый запрос обрывается, как простоявшее соединение в Windows; второй отвечает нормально."""
+
+    def do_POST(self):
+        self.server.calls += 1
+        if self.server.calls == 1:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.connection.shutdown(2)  # обрыв без ответа
+            return
+        super().do_POST()
+
+
+def test_gemini_retries_a_dropped_connection(monkeypatch):
+    server = Server(("127.0.0.1", 0), FlakyHandler)
+    server.dropped, server.calls = threading.Event(), 0
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    cfg = copy.deepcopy(DEFAULTS)
+    cfg["gemini"]["api_key"] = "test"
+    try:
+        stream = GeminiClient(cfg).answer("вопрос", None)
+        assert next(stream) == "слово "
+        stream.close()
+        assert server.calls == 2
     finally:
         server.shutdown()

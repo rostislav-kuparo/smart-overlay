@@ -4,6 +4,8 @@
 по адресу сервера: так сторонние сайты в браузере не смогут ни прочитать, ни изменить настройки и историю.
 """
 
+import base64
+import binascii
 import copy
 import hmac
 import json
@@ -19,9 +21,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from . import app_windows
 from .config import CONFIG_PATH, LOCAL_DIR, LOG_PATH, ConfigStore, restart_needed, schema_json, validate
+from .context_files import MAX_FILE_BYTES, store_upload
 from .history import HistoryStore
 from .i18n import get_language, msg, web_messages
+from .llm import KEY_ENV, KEY_PREFIX, PROVIDER_NAMES, env_key
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +38,11 @@ PAGES = {
 ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
 CONTROLS = ("listening", "overlay_visible", "move_mode")
 HISTORY_PAGE_SIZE = 50
+# Окно открыто, но страница ещё не загрузилась: заголовок у него пока — адрес, по нему окно не найти.
+# В это время повторные нажатия ничего не открывают. Страница сообщает о загрузке первым запросом к серверу.
+WINDOW_LOADING_S = 15
+WINDOW_TITLED_S = 2  # после загрузки страница ставит свой заголовок — даём на это пару секунд
+MAX_BODY_BYTES = MAX_FILE_BYTES * 2  # файл приходит в base64 внутри JSON
 
 
 class _Rejected(Exception):
@@ -83,7 +93,9 @@ class SettingsServer:
         on_control: Callable[[str, bool], None],
         on_history_ask: Callable[[dict], None],
         set_hotkeys_enabled: Callable[[bool], None],
+        usage=None,
     ):
+        self._usage = usage
         self._store = store
         self._history = history
         self._on_changed = on_changed
@@ -92,6 +104,8 @@ class SettingsServer:
         self._on_history_ask = on_history_ask
         self._set_hotkeys_enabled = set_hotkeys_enabled
         self.token = secrets.token_urlsafe(18)
+        self._opening: dict[str, float] = {}  # страница → до какого момента её окно считается открывающимся
+        self._open_lock = threading.Lock()
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._httpd.daemon_threads = True
         self._httpd.owner = self
@@ -109,22 +123,41 @@ class SettingsServer:
         self._httpd.server_close()
 
     def open_window(self, page: str = "/") -> None:
+        """Открывает окно настроек или истории. Если оно уже открыто — разворачивает и поднимает его."""
+        titles = app_windows.HISTORY_TITLES if page == "/history" else app_windows.SETTINGS_TITLES
+        with self._open_lock:
+            if existing := app_windows.find(titles):
+                app_windows.focus(existing[0])
+                return
+            if time.monotonic() < self._opening.get(page, 0.0):
+                return  # окно уже открывается — второе не нужно
+            self._opening[page] = time.monotonic() + WINDOW_LOADING_S
         open_app_window(self.url(page))
+
+    def _page_loaded(self, page: str) -> None:
+        with self._open_lock:
+            if page in self._opening:
+                self._opening[page] = min(self._opening[page], time.monotonic() + WINDOW_TITLED_S)
 
     # ---------- настройки ----------
 
     def get_settings(self, query: dict) -> dict:
+        self._page_loaded("/")
         cfg = self._store.get()
         values = copy.deepcopy(cfg)
-        values["gemini"]["api_key"] = None  # сам ключ в браузер не отдаём
+        for name in PROVIDER_NAMES:
+            values[name]["api_key"] = None  # сам ключ в браузер не отдаём
         return {
             "schema": schema_json(),
             "values": values,
             "version": self._store.version,
             "language": get_language(),
             "messages": web_messages(),
-            "api_key_set": bool(cfg["gemini"]["api_key"]),
-            "api_key_env": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+            "keys": {
+                name: {"set": bool(cfg[name]["api_key"]), "env": bool(env_key(name)), "env_name": KEY_ENV[name][0],
+                       "prefix": KEY_PREFIX[name], "title": title}
+                for name, title in PROVIDER_NAMES.items()
+            },
             "config_path": str(CONFIG_PATH),
             "log_path": str(LOG_PATH),
         }
@@ -141,7 +174,8 @@ class SettingsServer:
         return {"audio": audio, "monitors": list_monitors()}
 
     def get_status(self, query: dict) -> dict:
-        return {**self._get_status(), "history_version": self._history.version}
+        spent = self._usage.today("claude") if self._usage is not None else 0.0
+        return {**self._get_status(), "history_version": self._history.version, "claude_today": round(spent, 4)}
 
     def save_settings(self, body: dict) -> tuple[int, dict]:
         """Принимает только изменённые поля — так правки из трея и мыши не затираются старыми значениями."""
@@ -168,20 +202,35 @@ class SettingsServer:
         self._on_control(name, bool(body.get("value")))
         return 200, {"ok": True}
 
-    def test_gemini(self, body: dict) -> tuple[int, dict]:
-        from .gemini_client import ping, resolve_api_key
+    def test_ai(self, body: dict) -> tuple[int, dict]:
+        from .llm import ping, resolve_api_key
 
-        cfg = self._store.get()["gemini"]
-        key = body.get("api_key") or resolve_api_key(cfg)
-        model = body.get("model") or cfg["answer_model"]
+        name = body.get("provider")
+        if name not in PROVIDER_NAMES:
+            return 400, {"ok": False}
+        cfg = self._store.get()
+        key = body.get("api_key") or resolve_api_key(cfg, name)
+        model = body.get("model") or cfg[name]["answer_model"]
         if not key:
             return 200, {"ok": False, "message": msg("test.no_key")}
         started = time.monotonic()
         try:
-            ping(key, model)
+            ping(name, key, model)
         except Exception as e:
             return 200, {"ok": False, "message": str(e)[:300]}
         return 200, {"ok": True, "message": msg("test.ok", model=model, seconds=f"{time.monotonic() - started:.1f}")}
+
+    def upload_context_file(self, body: dict) -> tuple[int, dict]:
+        """Файл контекста для пресета: сохраняем копию, в пресет он попадёт после «Сохранить»."""
+        name = str(body.get("name") or "")
+        try:
+            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+            return 200, {"ok": True, "file": store_upload(name, data)}
+        except (binascii.Error, ValueError) as e:
+            return 200, {"ok": False, "message": str(e) or msg("error.invalid")}
+        except OSError as e:
+            log.exception("Не удалось сохранить файл контекста")
+            return 200, {"ok": False, "message": str(e)}
 
     def set_hotkeys(self, body: dict) -> tuple[int, dict]:
         # Пока пользователь записывает сочетание, наши глобальные клавиши отключены — иначе Windows
@@ -196,6 +245,7 @@ class SettingsServer:
     # ---------- история ----------
 
     def get_history(self, query: dict) -> dict:
+        self._page_loaded("/history")
         try:
             offset = max(0, int(_first(query, "offset", "0")))
         except ValueError:
@@ -311,13 +361,16 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(403, {"ok": False, "error": "forbidden"})
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY_BYTES:
+                return self._json(413, {"ok": False, "message": msg("error.file_too_big", mb=MAX_FILE_BYTES // 2**20)})
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self._json(400, {"ok": False, "error": "bad json"})
         routes = {
             "/api/settings": self.owner.save_settings,
             "/api/control": self.owner.control,
-            "/api/test-gemini": self.owner.test_gemini,
+            "/api/test-ai": self.owner.test_ai,
+            "/api/context-files": self.owner.upload_context_file,
             "/api/hotkeys": self.owner.set_hotkeys,
             "/api/open-settings": self.owner.open_settings,
             "/api/history/ask": self.owner.history_ask,

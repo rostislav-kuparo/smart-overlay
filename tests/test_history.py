@@ -1,5 +1,6 @@
 import copy
 import json
+import threading
 import time
 
 import pytest
@@ -75,6 +76,11 @@ def test_export(store):
 
 
 class FakeGemini:
+    label = "Fake"
+    provider = "gemini"
+    answer_model = "fake-answer"
+    check_model = "fake-check"
+
     def __init__(self, check=None, fail=False):
         self.check = check or {}
         self.fail = fail
@@ -96,7 +102,7 @@ def make_pipeline(store, gemini):
     cfg["screenshot"]["enabled"] = False
     cfg["presets"] = {"active": "Созвон", "items": [{"name": "Созвон", "context": "проект"}]}
     pipeline = Pipeline(cfg, Events(), store)
-    pipeline._gemini = gemini
+    pipeline._clients["gemini"] = gemini
     return pipeline
 
 
@@ -161,7 +167,7 @@ def test_answers_do_not_interrupt_each_other(store):
     done, chunks = [], {}
     # Без цикла событий Qt сигналы из рабочих потоков нужно принимать напрямую, в потоке отправителя
     direct = Qt.ConnectionType.DirectConnection
-    pipeline._events.answer_done.connect(done.append, direct)
+    pipeline._events.answer_done.connect(lambda answer_id, usage: done.append(answer_id), direct)
     pipeline._events.answer_chunk.connect(lambda answer_id, chunk: chunks.setdefault(answer_id, []).append(chunk), direct)
     first = pipeline._workers.submit(pipeline._answer, "Первый вопрос", kind="manual")
     second = pipeline._workers.submit(pipeline._answer, "Второй вопрос", kind="manual")
@@ -178,3 +184,49 @@ def test_history_disabled_records_nothing(store):
     lines = pipeline._remember("Как дела?")
     pipeline._on_candidate(lines, time.monotonic(), pipeline._log_phrase("Как дела?"))
     assert store.events() == [] and store.days() == []
+
+
+class EarlyGemini(FakeGemini):
+    """Ответ начинается ещё до конца проверки; второй кусок ждёт разрешения."""
+
+    def __init__(self, check=None):
+        super().__init__(check)
+        self.started, self.gate, self.closed = threading.Event(), threading.Event(), threading.Event()
+
+    def answer(self, request, screenshot):
+        self.requests.append((request, screenshot))
+        self.started.set()
+        try:
+            yield "раз "
+            self.gate.wait(2)
+            yield "два"
+        finally:
+            self.closed.set()
+
+    def check_question(self, transcript):
+        assert self.started.wait(2), "ответ не начал готовиться параллельно с проверкой"
+        return super().check_question(transcript)
+
+
+def test_early_answer_is_used_when_check_confirms(store):
+    gemini = EarlyGemini()
+    pipeline = make_pipeline(store, gemini)
+    chunks = []
+    pipeline._events.answer_chunk.connect(lambda answer_id, chunk: chunks.append(chunk), Qt.ConnectionType.DirectConnection)
+    gemini.gate.set()
+    lines = pipeline._remember("Что такое GIL?")
+    pipeline._on_candidate(lines, time.monotonic(), None)
+    assert chunks == ["раз ", "два"] and len(gemini.requests) == 1  # второй запрос не понадобился
+    assert store.events()[0]["status"] == "answered" and store.events()[0]["answer"] == "раз два"
+
+
+def test_early_answer_is_cancelled_when_not_a_question(store):
+    gemini = EarlyGemini(check={"Я выпил кофе?": None})
+    pipeline = make_pipeline(store, gemini)
+    opened = []
+    pipeline._events.question.connect(lambda *args: opened.append(args), Qt.ConnectionType.DirectConnection)
+    lines = pipeline._remember("Я выпил кофе?")
+    pipeline._on_candidate(lines, time.monotonic(), None)
+    gemini.gate.set()
+    assert gemini.closed.wait(2), "отменённый ответ продолжил писаться"
+    assert opened == [] and [e["status"] for e in store.events()] == ["not_question"]

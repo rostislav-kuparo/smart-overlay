@@ -9,6 +9,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import urllib.request
 from logging.handlers import RotatingFileHandler
 
@@ -55,7 +56,7 @@ def _setup_logging() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="smart-overlay", description=__doc__)
     parser.add_argument("--settings", action="store_true", help="сразу открыть окно настроек")
-    parser.add_argument("--demo", action="store_true", help="показать оверлей с примером ответа, без звука и Gemini")
+    parser.add_argument("--demo", action="store_true", help="показать оверлей с примером ответа, без звука и модели ИИ")
     parser.add_argument("--list-devices", action="store_true", help="список устройств вывода звука и выйти")
     args = parser.parse_args()
     _setup_logging()
@@ -77,6 +78,12 @@ def main() -> None:
 
     from .app import ICON_PATH, Controller
 
+    def log_unhandled(kind, value, trace) -> None:
+        logging.getLogger(__name__).critical("Необработанная ошибка", exc_info=(kind, value, trace))
+
+    sys.excepthook = log_unhandled  # ошибка в обработчике Qt не роняет программу, но попадает в журнал
+    threading.excepthook = lambda args: log_unhandled(args.exc_type, args.exc_value, args.exc_traceback)
+
     app = QApplication(sys.argv)
     app.setApplicationName("Smart Overlay")
     app.setWindowIcon(QIcon(str(ICON_PATH)))
@@ -89,7 +96,12 @@ def main() -> None:
     keepalive.timeout.connect(lambda: None)
     keepalive.start(200)
 
-    sys.exit(app.exec())
+    code = app.exec()
+    # Фоновые потоки могут ещё ждать ответа сервера ИИ. Ждать их незачем: настройки и история уже записаны,
+    # окна убраны в Controller._shutdown — завершаемся сразу, иначе процесс висел бы ещё несколько секунд.
+    logging.info("Выход")
+    logging.shutdown()
+    os._exit(code)
 
 
 if __name__ == "__main__":

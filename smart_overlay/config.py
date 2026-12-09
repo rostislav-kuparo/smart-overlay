@@ -63,6 +63,17 @@ LANGUAGES = (
 # Название языка для инструкции модели (инструкции у нас на русском)
 MODEL_LANGUAGE_NAMES = {code: name.ru.lower() for code, name in LANGUAGES}
 
+PROVIDERS = (("gemini", T("Gemini (Google)", "Gemini (Google)", "Gemini (Google)")),
+             ("claude", T("Claude (Anthropic)", "Claude (Anthropic)", "Claude (Anthropic)")))
+
+CLAUDE_EFFORTS = (
+    ("low", T("Низкая — быстрее всего", "Низька — найшвидше", "Low — fastest")),
+    ("medium", T("Средняя", "Середня", "Medium")),
+    ("high", T("Высокая — точнее, но медленнее", "Висока — точніше, але повільніше", "High — more accurate, slower")),
+    ("xhigh", T("Очень высокая", "Дуже висока", "Extra high")),
+    ("max", T("Максимальная — медленно", "Максимальна — повільно", "Max — slow")),
+)
+
 THINKING_LEVELS = (
     ("", T("По умолчанию модели", "За замовчуванням моделі", "Model default")),
     ("minimal", T("Минимальная — быстрее всего", "Мінімальна — найшвидше", "Minimal — fastest")),
@@ -117,12 +128,57 @@ SCHEMA: tuple[Section, ...] = (
         Field("active", "", T("Активный пресет", "Активний пресет", "Active preset"), kind="preset_active"),
         Field("items", [], T("Пресеты", "Пресети", "Presets"), kind="preset_list"),
     ), description=T(
-        "Контекст задачи, который добавляется к каждому запросу: тема, ваша роль, стек, термины. Модели проще "
-        "сориентироваться — ответы точнее и по делу. Переключать пресеты можно в «Управлении», в трее и горячей клавишей.",
-        "Контекст завдання, який додається до кожного запиту: тема, ваша роль, стек, терміни. Моделі легше "
-        "зорієнтуватися — відповіді точніші й по суті. Перемикати пресети можна в «Керуванні», у треї та гарячою клавішею.",
-        "Task context added to every request: topic, your role, tech stack, terms. It helps the model get oriented, "
-        "so answers are more precise. Switch presets in Controls, in the tray menu or with a hotkey.",
+        "Контекст задачи, который добавляется к каждому запросу: тема, ваша роль, стек, термины — и файлы: конспект, "
+        "методичка, слайды, резюме. Модели проще сориентироваться — ответы точнее и по делу. Переключать пресеты можно "
+        "в «Управлении», в трее и горячей клавишей.",
+        "Контекст завдання, який додається до кожного запиту: тема, ваша роль, стек, терміни — і файли: конспект, "
+        "методичка, слайди, резюме. Моделі легше зорієнтуватися — відповіді точніші й по суті. Перемикати пресети "
+        "можна в «Керуванні», у треї та гарячою клавішею.",
+        "Task context added to every request: topic, your role, tech stack, terms — plus files: notes, a manual, "
+        "slides, a résumé. It helps the model get oriented, so answers are more precise. Switch presets in Controls, "
+        "in the tray menu or with a hotkey.",
+    )),
+    Section("files", T("Файлы контекста", "Файли контексту", "Context files"), (
+        Field("enabled", True, T("Использовать файлы контекста", "Використовувати файли контексту",
+                                 "Use context files"),
+              T("Файлы активного пресета (лекции, конспекты). Если выключить, модель отвечает только по разговору, "
+                "скриншоту и своим знаниям — и каждый вопрос дешевле. Кнопка 📚 есть и на строке состояния.",
+                "Файли активного пресету (лекції, конспекти). Якщо вимкнути, модель відповідає лише за розмовою, "
+                "скриншотом і своїми знаннями — і кожне питання дешевше. Кнопка 📚 є й на рядку стану.",
+                "The active preset's files (lectures, notes). When off, the model answers from the conversation, "
+                "the screenshot and its own knowledge only — and each question is cheaper. The 📚 button is also on "
+                "the status window."),
+              quick=True),
+        Field("mode", "auto", T("Как отправлять файлы", "Як надсилати файли", "How files are sent"),
+              T("Целиком — модель видит всё, но каждый вопрос стоит дороже. Фрагменты — к вопросу прикладываются "
+                "только подходящие куски текста: в десятки раз дешевле. PDF и картинки всегда уходят целиком.",
+                "Повністю — модель бачить усе, але кожне питання коштує дорожче. Фрагменти — до питання додаються "
+                "лише відповідні шматки тексту: у десятки разів дешевше. PDF і зображення завжди йдуть повністю.",
+                "Whole: the model sees everything, but each question costs more. Fragments: only the matching parts "
+                "of the text are attached — dozens of times cheaper. PDFs and images are always sent whole."),
+              kind="select", options=(
+                  ("auto", T("Сам решает: небольшие — целиком, большие — фрагментами",
+                             "Сам вирішує: невеликі — повністю, великі — фрагментами",
+                             "Automatic: small files whole, large ones as fragments")),
+                  ("whole", T("Всегда целиком", "Завжди повністю", "Always whole")),
+                  ("search", T("Всегда только подходящие фрагменты", "Завжди лише відповідні фрагменти",
+                               "Always matching fragments only")),
+              )),
+        Field("whole_limit_k", 30, T("Целиком — до, тыс. токенов", "Повністю — до, тис. токенів",
+                                     "Whole up to, thousand tokens"),
+              T("В автоматическом режиме: если текстовые файлы пресета больше, по ним ищутся фрагменты. "
+                "Полуторачасовая лекция — примерно 15–20 тысяч токенов.",
+                "В автоматичному режимі: якщо текстові файли пресету більші, у них шукаються фрагменти. "
+                "Півторагодинна лекція — приблизно 15–20 тисяч токенів.",
+                "In automatic mode: if the preset's text files are larger, fragments are searched instead. "
+                "A 90-minute lecture is roughly 15–20 thousand tokens."),
+              min=5, max=500, step=5),
+        Field("fragments_k", 8, T("Фрагментов к вопросу, тыс. токенов", "Фрагментів до питання, тис. токенів",
+                                  "Fragments per question, thousand tokens"),
+              T("Больше — модель видит больше материала, но вопрос дороже и ответ чуть медленнее.",
+                "Більше — модель бачить більше матеріалу, але питання дорожче й відповідь трохи повільніша.",
+                "More shows the model more material, but each question costs more and answers a bit slower."),
+              min=2, max=50, step=1),
     )),
     Section("language", T("Язык", "Мова", "Language"), (
         Field("interface", "ru", T("Язык интерфейса", "Мова інтерфейсу", "Interface language"),
@@ -140,9 +196,16 @@ SCHEMA: tuple[Section, ...] = (
               kind="select", restart=True,
               options=LANGUAGES + (("auto", T("Определять автоматически", "Визначати автоматично", "Detect automatically")),)),
         Field("answer", "auto", T("Язык ответов", "Мова відповідей", "Answer language"),
-              T("На каком языке Gemini пишет ответы.", "Якою мовою Gemini пише відповіді.",
-                "The language Gemini answers in."),
+              T("На каком языке модель пишет ответы.", "Якою мовою модель пише відповіді.",
+                "The language the model answers in."),
               kind="select", options=(("auto", T("Как в вопросе", "Як у питанні", "Same as the question")),) + LANGUAGES),
+    )),
+    Section("ai", T("Модель ИИ", "Модель ШІ", "AI model"), (
+        Field("provider", "gemini", T("Кто отвечает", "Хто відповідає", "Who answers"),
+              T("Ключ и модели каждого сервиса — в его разделе ниже.",
+                "Ключ і моделі кожного сервісу — у його розділі нижче.",
+                "Each service's key and models are in its own section below."),
+              kind="select", options=PROVIDERS, quick=True),
     )),
     Section("gemini", T("Gemini", "Gemini", "Gemini"), (
         Field("api_key", "", T("Ключ API", "Ключ API", "API key"),
@@ -173,6 +236,49 @@ SCHEMA: tuple[Section, ...] = (
         Field("check_thinking", "minimal",
               T("Глубина размышлений при проверке", "Глибина міркувань під час перевірки", "Check thinking level"),
               kind="select", options=THINKING_LEVELS),
+    )),
+    Section("claude", T("Claude", "Claude", "Claude"), (
+        Field("api_key", "", T("Ключ API", "Ключ API", "API key"),
+              T("Создаётся на platform.claude.com → API keys (платно, по токенам). Хранится только в файле настроек "
+                "на этом ПК. Если пусто — берётся из переменной окружения ANTHROPIC_API_KEY.",
+                "Створюється на platform.claude.com → API keys (платно, за токени). Зберігається лише у файлі "
+                "налаштувань на цьому ПК. Якщо порожньо — береться зі змінної середовища ANTHROPIC_API_KEY.",
+                "Create one at platform.claude.com → API keys (paid per token). Stored only in the settings file on "
+                "this PC. If empty, the ANTHROPIC_API_KEY environment variable is used."),
+              kind="secret"),
+        Field("answer_model", "claude-opus-5-5", T("Модель для ответа", "Модель для відповіді", "Answer model"),
+              T("claude-opus-5-5 — самая умная; claude-sonnet-5-5 и claude-haiku-5-5 — быстрее и дешевле.",
+                "claude-opus-5-5 — найрозумніша; claude-sonnet-5-5 і claude-haiku-5-5 — швидші й дешевші.",
+                "claude-opus-5-5 is the smartest; claude-sonnet-5-5 and claude-haiku-5-5 are faster and cheaper."),
+              options=(("claude-opus-5-5", ""), ("claude-sonnet-5-5", ""), ("claude-haiku-5-5", ""))),
+        Field("answer_effort", "low", T("Глубина размышлений при ответе", "Глибина міркувань під час відповіді",
+                                        "Answer effort"),
+              T("Больше — точнее, но первые слова появляются позже.",
+                "Більше — точніше, але перші слова з'являються пізніше.",
+                "Higher is more accurate, but the first words appear later."),
+              kind="select", options=CLAUDE_EFFORTS),
+        Field("fast_mode", False, T("Быстрый режим", "Швидкий режим", "Fast mode"),
+              T("Только для claude-opus-5-5: текст печатается до 2,5 раза быстрее, но токены вдвое дороже.",
+                "Лише для claude-opus-5-5: текст друкується до 2,5 раза швидше, але токени вдвічі дорожчі.",
+                "claude-opus-5-5 only: text streams up to 2.5× faster, at twice the token price.")),
+        Field("check_model", "claude-haiku-5-5",
+              T("Модель для проверки «это вопрос?»", "Модель для перевірки «це питання?»",
+                "Model for the “is it a question?” check"),
+              T("Быстрая дешёвая модель, вызывается на каждую фразу, похожую на вопрос.",
+                "Швидка дешева модель, викликається на кожну фразу, схожу на питання.",
+                "A fast, cheap model called for every phrase that looks like a question."),
+              options=(("claude-haiku-5-5", ""), ("claude-sonnet-5-5", ""))),
+        Field("check_effort", "low", T("Глубина размышлений при проверке", "Глибина міркувань під час перевірки",
+                                       "Check effort"),
+              kind="select", options=CLAUDE_EFFORTS[:3]),
+        Field("daily_limit", 2.0, T("Лимит расходов в день, $", "Ліміт витрат на день, $", "Daily spending limit, $"),
+              T("Когда примерные расходы на Claude за сегодня достигают лимита, отвечает Gemini. 0 — без лимита. "
+                "Это страховка программы; жёсткий лимит задайте ещё и в консоли Anthropic (Settings → Limits).",
+                "Коли приблизні витрати на Claude за сьогодні сягають ліміту, відповідає Gemini. 0 — без ліміту. "
+                "Це запобіжник програми; жорсткий ліміт задайте ще й у консолі Anthropic (Settings → Limits).",
+                "When today's estimated Claude spending reaches the limit, Gemini answers instead. 0 means no limit. "
+                "This is the app's safeguard; also set a hard limit in the Anthropic console (Settings → Limits)."),
+              min=0.0, max=100.0, step=0.5),
     )),
     Section("audio", T("Звук", "Звук", "Audio"), (
         Field("device", "", T("Устройство вывода", "Пристрій виведення", "Output device"),
@@ -237,12 +343,62 @@ SCHEMA: tuple[Section, ...] = (
                 "Якщо вимкнути, програма лише слухає та накопичує контекст, а відповідає за командою «Запитати вручну».",
                 "When off, the app only listens and keeps context; it answers on the “Ask manually” command."),
               quick=True),
-        Field("use_llm_check", True, T("Проверять вопрос через Gemini", "Перевіряти питання через Gemini",
-                                       "Confirm questions with Gemini"),
+        Field("use_llm_check", True, T("Проверять вопрос через модель ИИ", "Перевіряти питання через модель ШІ",
+                                       "Confirm questions with the AI model"),
               T("Если выключить, ответ приходит на ~0,9 с быстрее, но ложных срабатываний больше.",
                 "Якщо вимкнути, відповідь приходить на ~0,9 с швидше, але хибних спрацювань більше.",
                 "When off, answers arrive ~0.9 s sooner but with more false triggers."),
               quick=True),
+        Field("rhetorical_wait_ms", 1000, T("Ждать после вопроса, мс", "Чекати після питання, мс",
+                                            "Wait after a question, ms"),
+              T("Если сразу после вопроса говорящий продолжает (например, лектор сам объясняет термин), вопрос "
+                "перепроверяется вместе с продолжением — так отсеиваются риторические вопросы. Проверка вопроса и так "
+                "идёт около секунды, поэтому до ~1000 мс ожидание почти не добавляет задержки. 0 — не ждать.",
+                "Якщо одразу після питання мовець продовжує (наприклад, лектор сам пояснює термін), питання "
+                "перевіряється ще раз разом із продовженням — так відсіюються риторичні питання. Перевірка питання й так "
+                "триває близько секунди, тому до ~1000 мс очікування майже не додає затримки. 0 — не чекати.",
+                "If the speaker keeps talking right after a question (say, the lecturer explains the term), the "
+                "question is re-checked with the continuation — this filters out rhetorical questions. The check takes "
+                "about a second anyway, so up to ~1000 ms adds almost no delay. 0 means don't wait."),
+              min=0, max=3000, step=100),
+        Field("check_by", "gemini", T("Кто проверяет «это вопрос?»", "Хто перевіряє «це питання?»",
+                                      "Who runs the “is it a question?” check"),
+              T("Gemini (flash-lite) проверяет за ~0,8 с и бесплатно, Claude Haiku — за ~1,5 с. Если ключа Gemini нет, "
+                "проверяет тот же сервис, что отвечает.",
+                "Gemini (flash-lite) перевіряє за ~0,8 с і безкоштовно, Claude Haiku — за ~1,5 с. Якщо ключа Gemini "
+                "немає, перевіряє той самий сервіс, що відповідає.",
+                "Gemini (flash-lite) checks in ~0.8 s for free, Claude Haiku in ~1.5 s. Without a Gemini key, the "
+                "answering service checks."),
+              kind="select", options=(
+                  ("gemini", T("Всегда Gemini — быстрее и бесплатно", "Завжди Gemini — швидше й безкоштовно",
+                               "Always Gemini — faster and free")),
+                  ("same", T("Тот же сервис, что отвечает", "Той самий сервіс, що відповідає",
+                             "The answering service")),
+              )),
+        Field("early_answer", "gemini", T("Начинать ответ, не дожидаясь проверки",
+                                          "Починати відповідь, не чекаючи перевірки",
+                                          "Start answering before the check finishes"),
+              T("Ответ готовится одновременно с проверкой «это вопрос?» и появляется на 0,5–1 с раньше. Если проверка "
+                "решит, что это не вопрос, ответ отменяется, но начало запроса уже оплачено — с Claude это лишние "
+                "деньги на каждую ложную тревогу.",
+                "Відповідь готується одночасно з перевіркою «це питання?» і з'являється на 0,5–1 с раніше. Якщо "
+                "перевірка вирішить, що це не питання, відповідь скасовується, але початок запиту вже оплачено — з "
+                "Claude це зайві гроші на кожну хибну тривогу.",
+                "The answer is prepared while the “is it a question?” check runs, so it shows up 0.5–1 s sooner. If "
+                "the check says it isn't a question, the answer is cancelled, but the request is already paid for — "
+                "with Claude that's extra money for every false alarm."),
+              kind="select", options=(
+                  ("gemini", T("Только с Gemini (бесплатно)", "Лише з Gemini (безкоштовно)", "Only with Gemini (free)")),
+                  ("always", T("Всегда", "Завжди", "Always")),
+                  ("never", T("Никогда", "Ніколи", "Never")),
+              )),
+        Field("names", "", T("Ваше имя", "Ваше ім'я", "Your name"),
+              T("Как к вам обращаются, через запятую: «Ростислав, Ростик». Фраза с вашим именем и следующая за ней "
+                "считаются возможным вопросом к вам, а распознавание речи правильнее пишет имя.",
+                "Як до вас звертаються, через кому: «Ростислав, Ростик». Фраза з вашим ім'ям і наступна за нею "
+                "вважаються можливим питанням до вас, а розпізнавання мовлення правильніше пише ім'я.",
+                "What people call you, comma-separated: “Alex, Sasha”. A phrase with your name and the next one are "
+                "treated as a possible question to you, and speech recognition spells the name better.")),
         Field("context_seconds", 120, T("Контекст разговора, с", "Контекст розмови, с", "Conversation context, s"),
               T("Сколько последней речи отправлять вместе с вопросом.", "Скільки останнього мовлення надсилати разом із питанням.",
                 "How much recent speech to send with the question."),
@@ -310,11 +466,11 @@ SCHEMA: tuple[Section, ...] = (
                                          "Show the last transcribed phrase"), quick=True),
         Field("exclude_from_capture", True, T("Скрывать окна от захвата экрана", "Приховувати вікна від захоплення екрана",
                                               "Hide windows from screen capture"),
-              T("Окна программы не попадают на скриншоты, поэтому Gemini не видит свои прошлые ответы. Побочный эффект: "
+              T("Окна программы не попадают на скриншоты, поэтому модель не видит свои прошлые ответы. Побочный эффект: "
                 "их не видно и при записи или демонстрации экрана.",
-                "Вікна програми не потрапляють на скриншоти, тому Gemini не бачить своїх попередніх відповідей. "
+                "Вікна програми не потрапляють на скриншоти, тому модель не бачить своїх попередніх відповідей. "
                 "Побічний ефект: їх не видно й під час запису чи демонстрації екрана.",
-                "The app's windows are left out of screenshots, so Gemini doesn't see its own previous answers. "
+                "The app's windows are left out of screenshots, so the model doesn't see its own previous answers. "
                 "Side effect: they are also invisible in screen recordings and screen sharing.")),
     )),
     Section("answers", T("Окна ответов", "Вікна відповідей", "Answer windows"), (
@@ -388,6 +544,8 @@ SCHEMA: tuple[Section, ...] = (
         _hotkey("move", "ctrl+alt+m", T("Двигать и растягивать окно (вкл / выкл)", "Рухати й розтягувати вікно (увімк / вимк)",
                                         "Move and resize the window (on / off)")),
         _hotkey("next_preset", "ctrl+alt+n", T("Следующий пресет", "Наступний пресет", "Next preset")),
+        _hotkey("switch_provider", "ctrl+alt+c", T("Переключить Gemini ↔ Claude", "Перемкнути Gemini ↔ Claude",
+                                                   "Switch Gemini ↔ Claude")),
         _hotkey("scroll_up", "ctrl+alt+up", T("Прокрутить последний ответ вверх", "Прокрутити останню відповідь угору",
                                               "Scroll the latest answer up")),
         _hotkey("scroll_down", "ctrl+alt+down", T("Прокрутить последний ответ вниз", "Прокрутити останню відповідь униз",
@@ -406,6 +564,8 @@ SCHEMA: tuple[Section, ...] = (
               kind="textarea", save_default=False),
     )),
 )
+
+FILE_KEYS = ("id", "name", "mime", "size", "tokens")  # запись о файле контекста у пресета
 
 DEFAULTS = {s.key: {f.key: copy.deepcopy(f.default) for f in s.fields} for s in SCHEMA}
 
@@ -432,6 +592,9 @@ def _migrate(data: dict) -> None:
         data.setdefault("language", {}).setdefault("speech", old_speech)
     # Ответы переехали в отдельные окна: высоту старого общего окна (её растягивали ради ответов)
     # и его максимальную высоту получают окна ответов, а строка состояния снова подстраивается под текст.
+    early = data.get("detector", {}).get("early_answer")
+    if isinstance(early, bool):
+        data["detector"]["early_answer"] = "always" if early else "never"
     overlay = data.get("overlay", {})
     if "answers" not in data and "max_height_ratio" in overlay:
         data["answers"] = {"height": overlay.pop("height", 0), "max_height_ratio": overlay.pop("max_height_ratio")}
@@ -444,6 +607,9 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
             data = tomllib.load(f)
         _migrate(data)
         _merge(cfg, data)
+    for preset in cfg["presets"]["items"]:
+        for file in preset.setdefault("files", []):
+            file.setdefault("tokens", 0)
     return cfg
 
 
@@ -477,7 +643,14 @@ def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
         for field, items in tables:
             for item in items:
                 lines += [f"[[{section.key}.{field.key}]]", f"name = {_toml_value(item['name'])}",
-                          f"context = {_toml_value(item['context'])}", ""]
+                          f"context = {_toml_value(item['context'])}"]
+                if item.get("files"):
+                    files = ", ".join(
+                        "{ " + ", ".join(f"{key} = {_toml_value(f.get(key, 0))}" for key in FILE_KEYS) + " }"
+                        for f in item["files"]
+                    )
+                    lines.append(f"files = [{files}]")
+                lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text("\n".join(lines), encoding="utf-8")
@@ -575,7 +748,7 @@ def _validate_presets(incoming: dict, current: dict, cfg: dict, errors: dict[str
             elif name.casefold() in seen:
                 errors[f"presets.items.{index}.name"] = msg("error.preset_name_taken", name=name)
             seen.add(name.casefold())
-            items.append({"name": name, "context": context})
+            items.append({"name": name, "context": context, "files": _preset_files(item.get("files"))})
         cfg["presets"]["items"] = items
         # Активный пресет переименовали — следуем за ним по позиции в списке.
         names = [p["name"] for p in items]
@@ -590,6 +763,21 @@ def _validate_presets(incoming: dict, current: dict, cfg: dict, errors: dict[str
             errors["presets.active"] = msg("error.no_preset", name=active)
         else:
             cfg["presets"]["active"] = active
+
+
+def _preset_files(raw) -> list[dict]:
+    """Файлы пресета из окна настроек: берём только корректные записи (сами файлы уже загружены на сервер)."""
+    files, seen = [], set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        file_id, name, mime = str(item.get("id") or ""), str(item.get("name") or "").strip(), str(item.get("mime") or "")
+        size, tokens = item.get("size"), item.get("tokens", 0)
+        if file_id.isalnum() and name and mime and isinstance(size, int) and isinstance(tokens, int) \
+                and file_id not in seen:
+            seen.add(file_id)
+            files.append({"id": file_id, "name": name[:120], "mime": mime, "size": size, "tokens": tokens})
+    return files
 
 
 def _validate_hotkeys(changed: dict, cfg: dict, errors: dict[str, str]) -> None:

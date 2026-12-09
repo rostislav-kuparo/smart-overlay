@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "smart-overlay"
 version = "0.2.0"
-description = "Слушает звук ПК, распознаёт вопросы на GPU и показывает ответы Gemini поверх экрана"
+description = "Слушает звук ПК, распознаёт вопросы на GPU и показывает ответы ИИ (Gemini или Claude) поверх экрана"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,6 +16,8 @@ dependencies = [
     "mss",
     "Pillow",
     "google-genai",
+    "anthropic>=2.14",
+    "httpx2",
     "httpx",
     "ziamath",
     "PySide6-Essentials",

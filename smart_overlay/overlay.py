@@ -4,7 +4,7 @@
 Каждый ответ открывается в своём окне (AnswerWindow) и висит, пока его не закроют.
 
 Окна не берут фокус сами. Их можно таскать мышью, растягивать за края и углы, колёсико прокручивает
-ответ. Текст ответа выделяется мышью, поэтому окно ответа таскается за заголовок и поля, а фокус
+ответ, Ctrl + колёсико меняет размер текста в окне ответа. Текст ответа выделяется мышью, поэтому окно ответа таскается за заголовок и поля, а фокус
 получает, только когда в нём что-то выделили: иначе Ctrl+C уйдёт в другую программу. Строка состояния
 может пропускать клики сквозь себя (настройка), окна ответов — нет: их нужно уметь закрыть.
 """
@@ -12,6 +12,7 @@
 import ctypes
 import html
 import math
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, QTimer, Signal, Slot
@@ -26,6 +27,8 @@ from .math_render import Formula, render_formula, replace_math
 WDA_NONE = 0x0
 WDA_EXCLUDEFROMCAPTURE = 0x11
 GWL_EXSTYLE = -20
+DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND = 33, 2  # скругление углов окна средствами Windows 11
+PANEL_COLOR = QColor(18, 18, 22)
 WS_EX_TRANSPARENT = 0x20
 WS_EX_LAYERED = 0x80000
 STATUS_COLORS = {"ok": "#4ade80", "busy": "#facc15", "idle": "#9ca3af", "error": "#f87171"}
@@ -34,11 +37,15 @@ PAD = 14
 TRANSCRIPT_MAX_CHARS = 180
 RESIZE_MARGIN = 8  # ширина «рамки», за которую окно растягивается
 MIN_WIDTH, MIN_HEIGHT = 280, 60
-BUTTONS_WIDTH = 92  # место справа в заголовке окна ответа под кнопки
-BUTTON_STEP = 28
+BUTTON_GAP = 4  # между кнопками в заголовке окна ответа
 TEXT_COLOR = "#ececf1"
 MATH_SCALE = 1.1  # шрифт формул визуально мельче шрифта интерфейса того же размера
 OBJECT_CHAR = "\ufffc"  # так документ Qt обозначает картинку в тексте
+# Ответ приходит десятками мелких кусков, а перерисовка Markdown с формулами — дорогая: кусок, пришедший сразу
+# после перерисовки, ждёт следующей, не дольше этого времени. Без этого длинный ответ «тормозил» окно.
+RENDER_INTERVAL_MS = 50
+TICK_MS = 100  # секундомер ожидания первых слов
+ZOOM_LIMITS = (-4, 10)  # на сколько пунктов можно уменьшить / увеличить текст ответа
 EDGE_CURSORS = {
     "l": Qt.CursorShape.SizeHorCursor, "r": Qt.CursorShape.SizeHorCursor,
     "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
@@ -53,6 +60,7 @@ STYLE = """
     border-radius: 12px;
 }}
 #panel[moving="true"] {{ border: 2px dashed #8b7bff; }}
+#panel[opaque="true"] {{ background-color: rgb(18, 18, 22); border-radius: 8px; }}
 QLabel, QTextBrowser {{ background: transparent; border: none; color: #ececf1; font-size: {fs}pt; }}
 QTextBrowser {{ selection-background-color: rgba(139, 123, 255, 130); selection-color: #ffffff; }}
 #hint {{ color: #c9c0ff; font-size: {small}pt; }}
@@ -63,6 +71,8 @@ QTextBrowser {{ selection-background-color: rgba(139, 123, 255, 130); selection-
 QToolButton {{ background: rgba(255, 255, 255, 18); border: none; border-radius: 6px; color: #d4d4dc;
                font-size: {small}pt; padding: 0; }}
 QToolButton:hover {{ background: rgba(255, 255, 255, 45); color: #ffffff; }}
+QToolButton:checked {{ background: rgba(139, 123, 255, 120); color: #ffffff; }}
+QToolButton[paused="true"] {{ background: rgba(250, 204, 21, 110); color: #ffffff; }}
 QScrollBar:vertical {{ width: 4px; background: transparent; }}
 QScrollBar::handle:vertical {{ background: rgba(255, 255, 255, 70); border-radius: 2px; min-height: 24px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
@@ -76,7 +86,14 @@ class FloatingWindow(QWidget):
     moved = Signal(int, int)  # левый верхний угол после перетаскивания
     resized = Signal(int, int, int, int)  # x, y, ширина, высота после растягивания
 
-    def __init__(self, style_cfg: dict):
+    def __init__(self, style_cfg: dict, translucent: bool = True):
+        """translucent=False — обычное непрозрачное окно (см. AnswerWindow).
+
+        Полупрозрачное окно в Windows «слоистое»: его кадры показываются, только пока размер и положение окна
+        в точности совпадают с тем, что считает Qt. При расхождении (бывает с мониторами разного масштаба)
+        Windows перестаёт показывать новые кадры, пока окно не сдвинуть или не растянуть. Обычное окно Windows
+        перерисовывает само, и такой заморозки у него не бывает.
+        """
         # Флаг Qt WindowTransparentForInput здесь не используется: с ним Qt выбрасывает нажатия мыши,
         # даже если Windows их доставила. Сквозные клики включаются стилем окна — см. _apply_native_input_mode().
         super().__init__(
@@ -86,11 +103,19 @@ class FloatingWindow(QWidget):
             | Qt.WindowType.Tool
             | Qt.WindowType.WindowDoesNotAcceptFocus,
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._translucent = translucent
+        if translucent:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        else:
+            palette = self.palette()
+            palette.setColor(self.backgroundRole(), PANEL_COLOR)
+            self.setPalette(palette)
+            self.setAutoFillBackground(True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)  # чтобы курсор менялся над краями ещё до нажатия
 
         self._panel = QFrame(self, objectName="panel")
+        self._panel.setProperty("opaque", not translucent)
         self._panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)  # мышью занимается само окно
         self._inner = QVBoxLayout(self._panel)
         self._inner.setContentsMargins(PAD, PAD - 4, PAD, PAD)
@@ -118,7 +143,7 @@ class FloatingWindow(QWidget):
             self._apply_capture_exclusion()
 
     def _apply_capture_exclusion(self) -> None:
-        # Окна не попадают на скриншоты — иначе Gemini видел бы собственные прошлые ответы.
+        # Окна не попадают на скриншоты — иначе модель видела бы собственные прошлые ответы.
         affinity = WDA_EXCLUDEFROMCAPTURE if self._style_cfg["exclude_from_capture"] else WDA_NONE
         ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), affinity)
 
@@ -137,11 +162,20 @@ class FloatingWindow(QWidget):
         super().showEvent(event)
         self._apply_capture_exclusion()
         self._apply_native_input_mode()
+        if not self._translucent:
+            preference = ctypes.c_int(DWMWCP_ROUND)
+            try:  # в Windows 10 скругления нет — останутся прямые углы
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    ctypes.c_void_p(int(self.winId())), DWMWA_WINDOW_CORNER_PREFERENCE,
+                    ctypes.byref(preference), ctypes.sizeof(preference))
+            except OSError:
+                pass
 
     def paintEvent(self, event) -> None:
         # Почти прозрачная заливка всего окна: полностью прозрачные пиксели «слоистого» окна пропускают
         # мышь, а так за скруглённые углы панели тоже можно ухватиться.
-        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 1))
+        if self._translucent:
+            QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 1))
 
     # ---------- размер ----------
 
@@ -250,7 +284,15 @@ class FloatingWindow(QWidget):
 
 
 class StatusOverlay(FloatingWindow):
-    """Строка состояния: состояние, пресет и последняя распознанная фраза. Видна всё время."""
+    """Строка состояния: состояние, пресет и последняя распознанная фраза. Видна всё время.
+
+    Справа сверху — кнопки ⏸ (остановить / продолжить прослушивание), 📚 (файлы контекста вкл / выкл)
+    и ⚙ (окно настроек).
+    """
+
+    pause_clicked = Signal()
+    context_clicked = Signal()
+    settings_clicked = Signal()
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)
@@ -265,8 +307,23 @@ class StatusOverlay(FloatingWindow):
         self._inner.addStretch(1)  # при заданной вручную высоте содержимое прижато к верху
         self._status.show()
 
+        self._pause_button = QToolButton(self, text="⏸", toolTip=msg("overlay.pause"))
+        self._context_button = QToolButton(self, text="📚", checkable=True, checked=True,
+                                           toolTip=msg("overlay.context_on"))
+        self._settings_button = QToolButton(self, text="⚙", toolTip=msg("overlay.settings"))
+        self._settings_button.clicked.connect(self.settings_clicked)
+        self._buttons = (self._settings_button, self._context_button, self._pause_button)  # справа налево
+        for button in self._buttons:
+            button.setFixedSize(26, 22)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._pause_button.clicked.connect(self.pause_clicked)
+        self._context_button.clicked.connect(self._on_context_clicked)
+        self._status.setContentsMargins(0, 0, sum(b.width() + BUTTON_GAP for b in self._buttons), 0)
+
         self._status_text = ("", "idle")
         self._preset = ""
+        self._provider = ""
         self._move_mode = False
         self.apply_config(cfg)
         self.set_status(msg("status.starting"), "busy")
@@ -286,8 +343,34 @@ class StatusOverlay(FloatingWindow):
         self._update_input_mode()
         self._fit()
 
+    def set_listening(self, listening: bool) -> None:
+        self._pause_button.setText("⏸" if listening else "▶")
+        self._pause_button.setToolTip(msg("overlay.pause" if listening else "overlay.resume"))
+        self._pause_button.setProperty("paused", not listening)
+        self._pause_button.style().unpolish(self._pause_button)
+        self._pause_button.style().polish(self._pause_button)
+
+    def set_context(self, enabled: bool) -> None:
+        self._context_button.setChecked(enabled)
+        self._context_button.setToolTip(msg("overlay.context_on" if enabled else "overlay.context_off"))
+
+    def _on_context_clicked(self) -> None:
+        self._context_button.setChecked(not self._context_button.isChecked())  # состояние поменяют настройки
+        self.context_clicked.emit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        right = self.width() - PAD
+        for button in self._buttons:
+            right -= button.width()
+            button.move(right, PAD - 7)
+            button.raise_()
+            right -= BUTTON_GAP
+
     def _update_input_mode(self) -> None:
         self._interactive = self._move_mode or not self._cfg["click_through"]
+        for button in self._buttons:  # сквозь окно клики не доходят — кнопки бессмысленны
+            button.setVisible(self._interactive)
         self._hint.setVisible(self._move_mode)
         self._panel.setProperty("moving", self._move_mode)
         self._panel.style().unpolish(self._panel)
@@ -324,9 +407,14 @@ class StatusOverlay(FloatingWindow):
     def set_status(self, text: str, kind: str) -> None:
         self._status_text = (text, kind)
         color = STATUS_COLORS.get(kind, STATUS_COLORS["idle"])
-        preset = f' <span style="color:{ACCENT}">· {html.escape(self._preset)}</span>' if self._preset else ""
+        tags = " · ".join(filter(None, [self._provider, self._preset]))
+        preset = f' <span style="color:{ACCENT}">· {html.escape(tags)}</span>' if tags else ""
         self._status.setText(f'<span style="color:{color}">●</span> {html.escape(text)}{preset}')
         self._fit()
+
+    def set_provider(self, name: str) -> None:
+        self._provider = name
+        self.set_status(*self._status_text)
 
     def set_preset(self, name: str) -> None:
         self._preset = name
@@ -345,6 +433,8 @@ class StatusOverlay(FloatingWindow):
 
 class AnswerView(QTextBrowser):
     """Текст ответа: Markdown с формулами. Выделяется мышью, формулы копируются как LaTeX."""
+
+    zoom_requested = Signal(int)  # Ctrl + колёсико: +1 крупнее, -1 мельче
 
     def __init__(self):
         super().__init__(openLinks=False)
@@ -427,6 +517,13 @@ class AnswerView(QTextBrowser):
         data.setText(self.selected_text())
         return data
 
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:  # вместо встроенного масштаба QTextEdit
+            self.zoom_requested.emit(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
         if self.textCursor().hasSelection():
@@ -438,22 +535,26 @@ class AnswerWindow(FloatingWindow):
 
     closed = Signal(int)
     stop_requested = Signal(int)
+    reask_requested = Signal(int, str)  # номер ответа, у какого сервиса переспросить
 
-    def __init__(self, style_cfg: dict, answer_id: int, question: str, preset: str, max_height_ratio: float):
-        super().__init__(style_cfg)
+    def __init__(self, style_cfg: dict, answer_id: int, question: str, preset: str, max_height_ratio: float,
+                 model: str = "", other: tuple[str, str] | None = None):
+        """other — (сервис, название) другой модели, у которой можно переспросить этот вопрос."""
+        super().__init__(style_cfg, translucent=False)  # непрозрачное: текст ответа не «замерзает» на экране
         self.answer_id = answer_id
         self.setWindowTitle("Smart Overlay — " + question[:60])
         self._max_ratio = max_height_ratio
         self._question = QLabel(question, objectName="question", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
-        meta = " · ".join(filter(None, [datetime.now().strftime("%H:%M:%S"), preset]))
+        meta = " · ".join(filter(None, [datetime.now().strftime("%H:%M:%S"), preset, model]))
         self._meta = QLabel(meta, objectName="meta", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self._error = QLabel(objectName="error", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
         self._error.hide()
         self._browser = AnswerView()
         self._browser.setPlainText("…")
+        self._browser.zoom_requested.connect(self.zoom)
         self._browser.customContextMenuRequested.connect(self._show_menu)
         self._labels = [self._question, self._meta, self._error]
-        self._question.setContentsMargins(0, 0, BUTTONS_WIDTH, 0)  # справа от вопроса — кнопки
+
         for widget in (self._question, self._meta, self._error, self._browser):
             self._inner.addWidget(widget)
         self._inner.addStretch(1)
@@ -466,10 +567,15 @@ class AnswerWindow(FloatingWindow):
         self._stop_button = QToolButton(self, text="■", toolTip=msg("answer.stop"))
         self._copy_button = QToolButton(self, text="⧉", toolTip=msg("answer.copy"))
         self._close_button = QToolButton(self, text="✕", toolTip=msg("answer.close"))
-        for button in (self._stop_button, self._copy_button, self._close_button):
+        self._reask_button = QToolButton(self, text=f"↻ {other[1]}" if other else "",
+                                         toolTip=msg("answer.reask", name=other[1]) if other else "")
+        for button in (self._stop_button, self._copy_button, self._close_button, self._reask_button):
             button.setFixedSize(24, 22)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._reask_button.hide()  # появится, когда ответ допишется
+        self._other = other
+        self._reask_button.clicked.connect(lambda: other and self.reask_requested.emit(self.answer_id, other[0]))
         self._stop_button.clicked.connect(self.stop)
         self._copy_button.clicked.connect(self.copy_answer)
         self._copy_button.hide()  # появится вместе с первыми словами ответа
@@ -478,9 +584,19 @@ class AnswerWindow(FloatingWindow):
         self._text = ""
         self._meta_text = meta
         self._stopped = False
+        self._done = False
+        self._usage = ""
         self._anchor = QPoint(0, 0)
         self._width = 520
         self._fixed_height = 0
+        self._zoom = 0  # Ctrl + колёсико: на сколько пунктов текст ответа крупнее обычного
+        self._opened = time.monotonic()
+        self._first_s: float | None = None  # через сколько секунд пришли первые слова
+        self._render_timer = QTimer(self, singleShot=True, interval=RENDER_INTERVAL_MS)
+        self._render_timer.timeout.connect(self._show_text)
+        self._tick = QTimer(self, interval=TICK_MS)  # пока ждём первые слова — идёт секундомер
+        self._tick.timeout.connect(self._update_meta)
+        self._tick.start()
         self.apply_style(style_cfg)
 
     def place(self, x: int, y: int, width: int, height: int) -> None:
@@ -505,12 +621,14 @@ class AnswerWindow(FloatingWindow):
         self._place_buttons()
 
     def _place_buttons(self) -> None:
-        x = self.width() - PAD - 24
-        for button in (self._close_button, self._copy_button, self._stop_button):
+        right = self.width() - PAD
+        for button in (self._close_button, self._copy_button, self._stop_button, self._reask_button):
             if not button.isHidden():
-                button.move(x, PAD - 6)
+                right -= button.width()
+                button.move(right, PAD - 6)
                 button.raise_()
-                x -= BUTTON_STEP
+                right -= BUTTON_GAP
+        self._question.setContentsMargins(0, 0, self.width() - PAD - right, 0)  # справа от вопроса — кнопки
 
     def _relayout_live(self, width: int, height: int) -> None:
         self._layout_content(width, height, self._max_ratio, self._screen_area(self.geometry().center()))
@@ -523,10 +641,51 @@ class AnswerWindow(FloatingWindow):
 
     def apply_style(self, style_cfg: dict) -> None:
         super().apply_style(style_cfg)
+        # Ширину кнопки «↻ Gemini» считаем после таблицы стилей: шрифт задаёт она
+        self._reask_button.ensurePolished()
+        text_width = self._reask_button.fontMetrics().horizontalAdvance(self._reask_button.text())
+        self._reask_button.setFixedWidth(text_width + 16)
+        self._place_buttons()
+        self._apply_zoom()
+
+    def _apply_zoom(self) -> None:
+        # Шрифт окнам задаёт таблица стилей, поэтому и размер текста ответа меняем стилем самого поля
+        self._browser.setStyleSheet(f"font-size: {max(6, self._style_cfg['font_size'] + self._zoom)}pt;")
         if self._text:  # формулы — картинки: при смене шрифта их нужно нарисовать заново
             self._show_text()
 
+    @Slot(int)
+    def zoom(self, step: int) -> None:
+        zoom = min(max(self._zoom + step, ZOOM_LIMITS[0]), ZOOM_LIMITS[1])
+        if zoom != self._zoom:
+            self._zoom = zoom
+            self._apply_zoom()
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoom(1 if event.angleDelta().y() > 0 else -1)
+        else:
+            super().wheelEvent(event)
+
+    def _update_meta(self) -> None:
+        """Время рядом с вопросом: пока ждём — секундомер, потом — когда пришли первые слова и весь ответ."""
+        parts = [self._meta_text]
+        elapsed = time.monotonic() - self._opened
+        if self._stopped:
+            parts.append(msg("answer.stopped"))
+        elif self._first_s is None:
+            if not self._done:
+                parts.append(msg("answer.waiting", seconds=f"{elapsed:.1f}"))
+        elif self._done:
+            parts.append(msg("answer.timing_done", first=f"{self._first_s:.1f}", total=f"{elapsed:.1f}"))
+            if self._usage:
+                parts.append(self._usage)
+        else:
+            parts.append(msg("answer.timing_first", first=f"{self._first_s:.1f}"))
+        self._meta.setText(" · ".join(parts))
+
     def _show_text(self) -> None:
+        self._render_timer.stop()
         scrollbar = self._browser.verticalScrollBar()
         position = scrollbar.value()
         self._browser.show_markdown(self._text)
@@ -536,34 +695,45 @@ class AnswerWindow(FloatingWindow):
     def append(self, chunk: str) -> None:
         if self._stopped:  # куски, которые успели прийти после нажатия ■
             return
+        first = not self._text
         self._text += chunk
-        self._copy_button.show()
-        self._place_buttons()
-        self._show_text()
+        if first:
+            self._first_s = time.monotonic() - self._opened
+            self._tick.stop()
+            self._update_meta()
+            self._copy_button.show()
+            self._place_buttons()
+            self._show_text()  # первые слова — сразу
+        elif not self._render_timer.isActive():
+            self._render_timer.start()  # остальные — пачками, не чаще раза в RENDER_INTERVAL_MS
 
-    def finish(self) -> None:
+    def finish(self, usage: str = "") -> None:
+        self._done = True
+        self._usage = usage
+        if self._other is not None:
+            self._reask_button.show()
+        self._tick.stop()
         self._stop_button.hide()
         self._place_buttons()
+        if self._render_timer.isActive():
+            self._show_text()  # дорисовываем последнюю пачку
         if not self._text:
             self._browser.hide()
             self._fit()
+        self._update_meta()
 
     @Slot()
     def stop(self) -> None:
         self._stopped = True
-        self._meta.setText(f"{self._meta_text} · {msg('answer.stopped')}")
         self.finish()
         self.stop_requested.emit(self.answer_id)
 
     def fail(self, error: str) -> None:
         if self._stopped:
             return
-        self._stop_button.hide()
-        self._place_buttons()
+        self.finish()
         self._error.setText(error)
         self._error.show()
-        if not self._text:
-            self._browser.hide()
         self._fit()
 
     @Slot()

@@ -6,7 +6,8 @@ import pytest
 from smart_overlay.config import (
     DEFAULTS, SCHEMA, ConfigStore, active_preset, load_config, restart_needed, save_config, validate,
 )
-from smart_overlay.gemini_client import MATH_RULE, build_instructions
+from smart_overlay.context_files import ContextFile
+from smart_overlay.llm import MATH_RULE, ContextPack, build_instructions
 from smart_overlay.i18n import MESSAGES, T, set_language
 
 
@@ -29,8 +30,9 @@ def test_tricky_strings_and_presets_round_trip(tmp_path):
     cfg["prompts"]["answer"] = 'Кавычки " и """ тройные,\nобратный слэш \\ и C:\\path\\n, конец "'
     cfg["gemini"]["api_key"] = 'ab"c\\d'
     cfg["presets"]["items"] = [
-        {"name": "Созвон", "context": 'Проект "X"\nстек: Python'},
-        {"name": "Лекція", "context": ""},
+        {"name": "Созвон", "context": 'Проект "X"\nстек: Python',
+         "files": [{"id": "ab12", "name": 'конспект "1".pdf', "mime": "application/pdf", "size": 1234, "tokens": 0}]},
+        {"name": "Лекція", "context": "", "files": []},
     ]
     cfg["presets"]["active"] = "Созвон"
     path = tmp_path / "config.toml"
@@ -96,7 +98,13 @@ def test_presets_validation():
     items = [{"name": " Созвон ", "context": " текст "}, {"name": "созвон", "context": ""}, {"name": "", "context": "x"}]
     cfg, errors = validate({"presets": {"items": items}}, DEFAULTS)
     assert set(errors) == {"presets.items.1.name", "presets.items.2.name"}
-    assert cfg["presets"]["items"][0] == {"name": "Созвон", "context": "текст"}
+    assert cfg["presets"]["items"][0] == {"name": "Созвон", "context": "текст", "files": []}
+
+    files = [{"id": "abc1", "name": "a.pdf", "mime": "application/pdf", "size": 10, "tokens": 0},
+             {"id": "../evil", "name": "b.txt", "mime": "text/plain", "size": 1, "tokens": 0},  # чужой путь не пропускаем
+             {"id": "abc1", "name": "a.pdf", "mime": "application/pdf", "size": 10, "tokens": 0}]  # и повтор тоже
+    cfg, errors = validate({"presets": {"items": [{"name": "А", "context": "", "files": files}]}}, DEFAULTS)
+    assert not errors and cfg["presets"]["items"][0]["files"] == files[:1]
 
     _, errors = validate({"presets": {"active": "нет такого"}}, DEFAULTS)
     assert set(errors) == {"presets.active"}
@@ -123,13 +131,21 @@ def test_instructions_include_preset_and_answer_language():
     cfg["presets"]["active"] = ""
     cfg["language"]["answer"] = "auto"
     answer, check = build_instructions(cfg)
-    assert answer == f"{cfg['prompts']['answer']}\n{MATH_RULE}" and check == cfg["prompts"]["check"]
+    assert answer == f"{cfg['prompts']['answer']}\n{MATH_RULE}" and check.startswith(cfg["prompts"]["check"] + "\n\nСтроки")
+
+    pack = ContextPack(whole=[ContextFile("конспект.pdf", "application/pdf", b"")], searched=["лекция 1.txt"])
+    cfg["detector"]["names"] = "Ростислав, Ростик"
+    answer, check = build_instructions(cfg, pack)
+    assert "«конспект.pdf»" in answer and "«лекция 1.txt»" in answer and "фрагменты" in answer
+    assert "конспект" not in check and "«Ростислав», «Ростик»" in check
 
 
 def test_restart_needed_only_for_recognition_settings():
     changed = copy.deepcopy(DEFAULTS)
     changed["overlay"]["width"] = 600
     changed["gemini"]["answer_model"] = "other"
+    changed["claude"]["answer_model"] = "other"
+    changed["ai"]["provider"] = "claude"
     changed["language"]["answer"] = "en"
     changed["presets"]["active"] = ""
     assert not restart_needed(DEFAULTS, changed)

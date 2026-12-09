@@ -414,11 +414,22 @@ document.getElementById("clear").addEventListener("click", async () => {
   if (state.tab === "transcript") loadTranscript();
 });
 
+
+// Программа закрылась (или упала): окно без неё бесполезно — сообщаем и закрываемся.
+let failures = 0;
+function serverGone() {
+  if (++failures < 4) return;
+  document.body.replaceChildren(Object.assign(document.createElement("div"), {
+    className: "loading", textContent: (typeof M !== "undefined" && M.app_closed) || "Smart Overlay closed" }));
+  window.close();
+}
+
 async function poll() {
   const dot = document.getElementById("status-dot");
   const text = document.getElementById("status-text");
   try {
     const status = await api("/api/status");
+    failures = 0;
     dot.style.background = STATUS_COLORS[status.kind] || STATUS_COLORS.idle;
     text.textContent = status.text;
     if (status.history_version !== historyVersion) {
@@ -430,6 +441,7 @@ async function poll() {
   } catch {
     dot.style.background = STATUS_COLORS.error;
     text.textContent = "…";
+    serverGone();
   }
 }
 

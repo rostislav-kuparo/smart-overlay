@@ -51,7 +51,8 @@ class Transcriber:
         # Прогрев: первый вызов на GPU заметно медленнее, а заодно сразу видно, что CUDA работает.
         self.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32))
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray, hotwords: str = "") -> str:
+        """hotwords — слова, которые стоит ожидать в речи (например, имя пользователя): так Whisper пишет их верно."""
         segments, _ = self._model.transcribe(
             audio,
             language=self._language,
@@ -59,6 +60,7 @@ class Transcriber:
             vad_filter=False,
             condition_on_previous_text=False,
             without_timestamps=True,
+            hotwords=hotwords or None,
         )
         text = " ".join(s.text.strip() for s in segments).strip()
         if not _HAS_LETTERS.search(text) or any(h in text.lower() for h in HALLUCINATIONS):

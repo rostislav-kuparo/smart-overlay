@@ -9,15 +9,17 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from .config import INSTANCE_PATH, ConfigStore, restart_needed
-from .gemini_client import resolve_api_key
+from . import app_windows, context_files
+from .config import INSTANCE_PATH, PROVIDERS, ConfigStore, restart_needed
 from .history import HistoryStore
 from .hotkeys import HotkeyListener, pretty_hotkey
-from .i18n import msg
+from .i18n import msg, tr
+from .llm import PROVIDER_NAMES, other_provider, provider, resolve_api_key
 from .math_render import warm_up as warm_up_math
 from .overlay import AnswerWindow, StatusOverlay
 from .pipeline import Events, Pipeline, cancel_answer
 from .settings_server import PACKAGE_DIR, SettingsServer
+from .usage import UsageStore
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +46,11 @@ class Controller(QObject):
         self.events = Events()
         self.overlay = StatusOverlay(cfg["overlay"])
         self.overlay.set_preset(cfg["presets"]["active"])
+        self.overlay.set_provider(PROVIDER_NAMES[provider(cfg)])
+        self.overlay.set_context(cfg["files"]["enabled"])
+        self.overlay.pause_clicked.connect(lambda: self.set_listening(not self.runtime["listening"]))
+        self.overlay.context_clicked.connect(self.toggle_context)
+        self.overlay.settings_clicked.connect(lambda: self.server.open_window())
         self.overlay.moved.connect(self._on_overlay_moved)
         self.overlay.resized.connect(self._on_overlay_resized)
         self.answers: dict[int, AnswerWindow] = {}  # открытые окна ответов, в порядке открытия
@@ -51,7 +58,7 @@ class Controller(QObject):
         self.events.transcript.connect(self.overlay.set_transcript)
         self.events.question.connect(self._open_answer)
         self.events.answer_chunk.connect(lambda answer_id, chunk: self._with_answer(answer_id, "append", chunk))
-        self.events.answer_done.connect(lambda answer_id: self._with_answer(answer_id, "finish"))
+        self.events.answer_done.connect(lambda answer_id, usage: self._with_answer(answer_id, "finish", usage))
         self.events.answer_failed.connect(lambda answer_id, error: self._with_answer(answer_id, "fail", error))
         self.events.hotkey.connect(self._on_hotkey)
         self.settings_changed.connect(self._apply)
@@ -60,11 +67,16 @@ class Controller(QObject):
 
         self.history = HistoryStore()
         self._prune_history()
+        try:
+            context_files.prune(cfg["presets"]["items"])
+        except Exception:
+            log.exception("Не удалось убрать неиспользуемые файлы контекста")
         self._history_prune = QTimer(self, interval=HISTORY_PRUNE_MS)
         self._history_prune.timeout.connect(self._prune_history)
         self._history_prune.start()
 
-        self.pipeline = Pipeline(cfg, self.events, self.history)
+        self.usage = UsageStore()
+        self.pipeline = Pipeline(cfg, self.events, self.history, self.usage)
         self.server = SettingsServer(
             store=self.store,
             history=self.history,
@@ -73,6 +85,7 @@ class Controller(QObject):
             on_control=self.control_requested.emit,
             on_history_ask=self._on_history_ask,
             set_hotkeys_enabled=self.hotkeys_enabled.emit,
+            usage=self.usage,
         )
         self.server.start()
         INSTANCE_PATH.write_text(
@@ -102,7 +115,7 @@ class Controller(QObject):
             self._run_demo()
         else:
             self.pipeline.start()
-        if open_settings or (not demo and not resolve_api_key(cfg["gemini"])):
+        if open_settings or (not demo and not resolve_api_key(cfg)):
             QTimer.singleShot(300, self.server.open_window)
 
     # ---------- настройки ----------
@@ -117,9 +130,10 @@ class Controller(QObject):
         if restart_needed(old, new):
             log.info("Перезапуск распознавания с новыми настройками")
             self.pipeline.stop()
-            self.pipeline = Pipeline(new, self.events, self.history)
+            self.pipeline = Pipeline(new, self.events, self.history, self.usage)
             self.pipeline.start()
             self.runtime["listening"] = True
+            self.overlay.set_listening(True)
         else:
             self.pipeline.update_config(new)
         if old["overlay"] != new["overlay"]:
@@ -128,13 +142,19 @@ class Controller(QObject):
                 window.apply_style(new["overlay"])
         if old["presets"]["active"] != new["presets"]["active"]:
             self.overlay.set_preset(new["presets"]["active"])
+        if old["ai"] != new["ai"]:
+            self.overlay.set_provider(PROVIDER_NAMES[provider(new)])
+        if old["files"]["enabled"] != new["files"]["enabled"]:
+            self.overlay.set_context(new["files"]["enabled"])
         if old["hotkeys"] != new["hotkeys"]:
             self._restart_hotkeys()
             self._update_move_hint()
         if old["language"]["interface"] != new["language"]["interface"]:
             self._update_move_hint()
             self.pipeline.refresh_status()
-        elif old["detector"]["auto_answer"] != new["detector"]["auto_answer"] or old["gemini"] != new["gemini"]:
+        elif old["detector"]["auto_answer"] != new["detector"]["auto_answer"] or any(
+            old[section] != new[section] for section in ("ai", "gemini", "claude")
+        ):
             # Например, сохранили ключ — надпись «нет ключа API» больше не актуальна
             self.pipeline.refresh_status()
         self._tray_rebuild.start()
@@ -155,13 +175,17 @@ class Controller(QObject):
 
     # ---------- окна ответов ----------
 
-    @Slot(int, str)
-    def _open_answer(self, answer_id: int, question: str) -> None:
+    @Slot(int, str, str, str)
+    def _open_answer(self, answer_id: int, question: str, model: str, service: str) -> None:
         """Каждый ответ — в своём окне. Окна открываются лесенкой и висят, пока их не закроют."""
         cfg = self.store.get()
+        # Кнопка «↻ другая модель»: например, Gemini ответил невнятно — переспросить у Claude
+        other = other_provider(service) if service in PROVIDER_NAMES else ""
+        reask = (other, PROVIDER_NAMES[other]) if other and resolve_api_key(cfg, other) else None
         window = AnswerWindow(cfg["overlay"], answer_id, question, cfg["presets"]["active"],
-                              cfg["answers"]["max_height_ratio"])
+                              cfg["answers"]["max_height_ratio"], model, reask)
         window.closed.connect(self._on_answer_closed)
+        window.reask_requested.connect(lambda number, name: self.pipeline.reask(number, name))
         window.stop_requested.connect(cancel_answer)
         window.moved.connect(self._remember_answer_place)
         window.resized.connect(self._remember_answer_size)
@@ -230,6 +254,12 @@ class Controller(QObject):
         except Exception:
             log.exception("Не удалось удалить старые записи истории")
 
+    def toggle_context(self) -> None:
+        self._set_setting("files", "enabled", not self.store.get()["files"]["enabled"])
+
+    def switch_provider(self) -> None:
+        self._set_setting("ai", "provider", other_provider(provider(self.store.get())))
+
     def _next_preset(self) -> None:
         cfg = self.store.get()["presets"]
         names = [""] + [p["name"] for p in cfg["items"]]
@@ -241,6 +271,7 @@ class Controller(QObject):
     def set_listening(self, enabled: bool) -> None:
         self.runtime["listening"] = enabled
         self.pipeline.set_paused(not enabled)
+        self.overlay.set_listening(enabled)
         self._tray_rebuild.start()
 
     def set_overlay_visible(self, visible: bool) -> None:
@@ -287,6 +318,8 @@ class Controller(QObject):
                         lambda on: self._set_setting("screenshot", "enabled", on))
         self._add_check(menu, "tray.llm_check", cfg["detector"]["use_llm_check"],
                         lambda on: self._set_setting("detector", "use_llm_check", on))
+        self._add_check(menu, "tray.context", cfg["files"]["enabled"],
+                        lambda on: self._set_setting("files", "enabled", on))
 
         presets = menu.addMenu(msg("tray.preset"))
         group = QActionGroup(presets)
@@ -296,6 +329,14 @@ class Controller(QObject):
             action.setChecked(name == cfg["presets"]["active"])
             action.setActionGroup(group)
             action.triggered.connect(lambda _checked=False, n=name: self._set_setting("presets", "active", n))
+        providers = menu.addMenu(msg("tray.provider"))
+        group = QActionGroup(providers)
+        for name, label in PROVIDERS:
+            action = providers.addAction(tr(label))
+            action.setCheckable(True)
+            action.setChecked(name == cfg["ai"]["provider"])
+            action.setActionGroup(group)
+            action.triggered.connect(lambda _checked=False, n=name: self._set_setting("ai", "provider", n))
         menu.addSeparator()
 
         self._add_check(menu, "tray.show_window", self.runtime["overlay_visible"], self.set_overlay_visible)
@@ -326,6 +367,7 @@ class Controller(QObject):
             "pause": lambda: self.set_listening(not self.runtime["listening"]),
             "move": lambda: self.set_move_mode(not self.runtime["move_mode"]),
             "next_preset": self._next_preset,
+            "switch_provider": self.switch_provider,
             "scroll_up": lambda: (window := self._latest_answer()) and window.scroll(-1),
             "scroll_down": lambda: (window := self._latest_answer()) and window.scroll(1),
             "settings": self.server.open_window,
@@ -364,7 +406,7 @@ class Controller(QObject):
         """Пример вопроса и «печатающийся» ответ — проверить вид окна без звука и ключа."""
         self.events.status.emit(msg("status.listening"), "ok")
         self.events.transcript.emit(msg("demo.transcript"))
-        self.events.question.emit(0, msg("demo.question"))
+        self.events.question.emit(0, msg("demo.question"), "demo", "")
         words = iter(msg("demo.answer").split(" "))
         timer = QTimer(self, interval=40)
 
@@ -372,7 +414,7 @@ class Controller(QObject):
             word = next(words, None)
             if word is None:
                 timer.stop()
-                self.events.answer_done.emit(0)
+                self.events.answer_done.emit(0, "")
             else:
                 self.events.answer_chunk.emit(0, word + " ")
 
@@ -381,6 +423,15 @@ class Controller(QObject):
 
     @Slot()
     def _shutdown(self) -> None:
+        # Сначала убираем всё с экрана: остановка потоков и соединений может занять секунду-другую,
+        # и плашки не должны висеть, когда программа уже не работает.
+        self.overlay.hide()
+        for window in list(self.answers.values()):
+            window.hide()
+        self._tray.hide()
+        app_windows.close_all()
+        for answer_id in list(self.answers):
+            cancel_answer(answer_id)
         self.pipeline.stop()
         self._hotkeys_suspended = True
         self._restart_hotkeys()

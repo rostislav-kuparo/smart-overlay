@@ -95,6 +95,25 @@
   .preset-head input { flex: 1; font-weight: 600; }
   .preset textarea { min-height: 96px; font: inherit; }
   .preset-actions { padding-bottom: 14px; }
+  .files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 4px 3px 10px;
+          border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12.5px; }
+  .file span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .file small { color: var(--muted); white-space: nowrap; }
+  .file button { padding: 0 7px; border: none; background: none; color: var(--muted); line-height: 1.4; }
+  .file button:hover { color: var(--danger); }
+  .files-hint { width: 100%; margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .files-hint.warn { color: var(--warn); }
+  .preset.drop { border-style: dashed; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+  .switcher { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--border); border-radius: 9px;
+              background: var(--panel); }
+  .switcher button { padding: 4px 12px; border: none; border-radius: 7px; background: none; color: var(--muted);
+                     font-weight: 600; }
+  .switcher button.on { background: var(--accent); color: var(--accent-text); }
+  .spent { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .notice { margin: 0 0 4px; padding: 8px 12px; border-radius: 8px; color: var(--warn); font-size: 12.5px;
+            background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .notice a { color: inherit; }
   .empty { margin: 4px 0; color: var(--muted); }
   footer { padding: 0 0 30px; color: var(--muted); font-size: 12px; }
   footer code { user-select: all; overflow-wrap: anywhere; }
@@ -117,6 +136,8 @@
   <img src="/icon.png" alt="">
   <h1>Smart Overlay</h1>
   <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">…</span></span>
+  <span class="switcher" id="switcher"></span>
+  <span class="spent" id="spent"></span>
   <span class="spacer"></span>
   <a id="history-link" class="button" href="#"></a>
   <button id="revert" disabled></button>
@@ -135,7 +156,7 @@ const KEY_NAMES = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRi
   Enter: "enter", Escape: "esc", Tab: "tab", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end",
   Insert: "insert", Delete: "delete" };
 // Порядок строк на панели «Управление»: runtime — состояние программы, остальное — поля настроек
-const CONTROL_ROWS = [["runtime", "listening"], ["detector", "auto_answer"], ["screenshot", "enabled"],
+const CONTROL_ROWS = [["runtime", "listening"], ["files", "enabled"], ["detector", "auto_answer"], ["screenshot", "enabled"],
   ["detector", "use_llm_check"], ["runtime", "overlay_visible"], ["overlay", "click_through"],
   ["overlay", "show_transcript"], ["runtime", "move_mode"]];
 const RUNTIME_TEXT = { listening: ["listening", "listening_help"], overlay_visible: ["overlay_visible", ""],
@@ -224,9 +245,21 @@ async function load() {
   render();
 }
 
+function renderSwitcher() {
+  const field = fieldOf("ai", "provider");
+  const hotkey = saved.hotkeys.switch_provider;
+  const node = document.getElementById("switcher");
+  node.title = hotkey ? M.switch_title.replace("{hotkey}", hotkey) : field.label;
+  node.replaceChildren(...field.options.map(([value]) => el("button", {
+    type: "button", class: value === saved.ai.provider ? "on" : "",
+    onclick: () => value !== saved.ai.provider && instant("ai", "provider", value, () => {}),
+  }, meta.keys[value].title)));
+}
+
 function render() {
   const scroll = window.scrollY;
-  const sections = schema.filter((s) => s.key !== "presets");
+  renderSwitcher();
+  const sections = schema.filter((s) => s.key !== "presets" && visibleFields(s).length);
   const nav = [["control", M.control], ["presets", sectionOf("presets").title], ...sections.map((s) => [s.key, s.title])];
   document.getElementById("nav").replaceChildren(...nav.map(([key, title]) => el("a", { href: "#" + key }, title)));
   const footer = el("footer", {},
@@ -262,8 +295,18 @@ function renderControls() {
     return controlRow(id, label, help,
       el("label", { class: "switch" }, el("input", { type: "checkbox", id, checked, onchange }), el("span")));
   });
+  const providerField = fieldOf("ai", "provider");
+  const provider = saved.ai.provider;
+  const providerSelect = el("select", { id: "control-provider",
+    onchange: (e) => instant("ai", "provider", e.target.value, () => { e.target.value = saved.ai.provider; }) },
+    providerField.options.map(([value, label]) => el("option", { value, selected: value === provider }, label)));
+  const key = meta.keys[provider];
+  const noKey = key && !key.set && !key.env
+    ? el("p", { class: "notice" }, el("a", { href: "#" + provider }, M.provider_no_key.replaceAll("{name}", key.title)))
+    : null;
   return el("section", { id: "control" },
     el("h2", {}, M.control), el("p", { class: "section-desc" }, M.control_desc),
+    controlRow("control-provider", providerField.label, providerField.help, providerSelect), noKey,
     controlRow("control-preset", presetField.label, "", presetSelect), rows);
 }
 
@@ -280,6 +323,7 @@ async function instant(section, key, value, undo) {
   values[section][key] = value;
   version = reply.version;
   if (section === "presets") document.getElementById("presets").replaceWith(renderPresets());
+  if (section === "ai") render();  // меняется отметка «используется» и подсказка про ключ
   updateDirty();
 }
 
@@ -306,15 +350,17 @@ function renderPresets() {
           M.preset_delete)),
       el("div", { class: "error", id: "error-" + id }),
       el("textarea", { rows: 5, value: preset.context, placeholder: M.preset_context_ph,
-        oninput: (e) => { preset.context = e.target.value; updateDirty(); } }));
+        oninput: (e) => { preset.context = e.target.value; updateDirty(); } }),
+      renderFiles(preset, index, draw));
   };
   const draw = () => {
     const items = values.presets.items;
     list.replaceChildren(...(items.length ? items.map(card) : [el("p", { class: "empty" }, M.preset_empty)]));
+    items.forEach((preset, index) => enableDrop(list.children[index], preset, draw));
   };
   draw();
   const add = el("button", { type: "button", onclick: () => {
-    values.presets.items.push({ name: "", context: "" });
+    values.presets.items.push({ name: "", context: "", files: [] });
     draw();
     updateDirty();
     document.getElementById(`presets.items.${values.presets.items.length - 1}.name`).focus();
@@ -324,13 +370,81 @@ function renderPresets() {
     list, el("div", { class: "preset-actions" }, add));
 }
 
+// ---------- файлы контекста у пресета ----------
+
+function formatSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+  return (bytes / 1024 / 1024).toFixed(1) + " MB";
+}
+
+function renderFiles(preset, index, draw) {
+  preset.files ||= [];
+  const savedPreset = saved.presets.items.find((p) => p.name === preset.name);
+  const unsaved = !same(preset.files, savedPreset ? savedPreset.files || [] : []);
+  const picker = el("input", { type: "file", multiple: true, hidden: true,
+    accept: ".pdf,.docx,.txt,.md,.csv,.json,.py,.js,.ts,.html,.xml,.yaml,.yml,.sql,.png,.jpg,.jpeg,.webp,.gif",
+    onchange: () => { uploadFiles(preset, [...picker.files], draw); picker.value = ""; } });
+  const chips = preset.files.map((file, i) => el("span", { class: "file", title: file.name },
+    el("span", {}, "📄 " + file.name),
+    el("small", {}, file.tokens ? M.files_tokens.replace("{n}", kTokens(file.tokens)) : formatSize(file.size)),
+    el("button", { type: "button", title: M.file_remove, "aria-label": M.file_remove,
+      onclick: () => { preset.files.splice(i, 1); draw(); updateDirty(); } }, "✕")));
+  const tokens = preset.files.reduce((sum, f) => sum + (f.tokens || 0), 0);
+  const mode = values.files.mode;
+  const search = mode === "search" || (mode === "auto" && tokens > values.files.whole_limit_k * 1000);
+  const summary = !tokens ? null : el("div", { class: "files-hint" },
+    (search ? M.files_search : M.files_whole).replace("{n}", kTokens(tokens)).replace("{k}", values.files.fragments_k));
+  return el("div", { class: "files" }, chips,
+    el("button", { type: "button", onclick: () => picker.click() }, "+ " + M.files_add), picker, summary,
+    el("div", { class: "files-hint" + (unsaved ? " warn" : "") }, unsaved ? M.files_save : M.files_hint));
+}
+
+const kTokens = (n) => (n >= 10000 ? Math.round(n / 1000) : (n / 1000).toFixed(1)).toString();
+
+function enableDrop(card, preset, draw) {
+  if (!card || !card.classList.contains("preset")) return;
+  card.addEventListener("dragover", (e) => { e.preventDefault(); card.classList.add("drop"); });
+  card.addEventListener("dragleave", () => card.classList.remove("drop"));
+  card.addEventListener("drop", (e) => {
+    e.preventDefault();
+    card.classList.remove("drop");
+    uploadFiles(preset, [...e.dataTransfer.files], draw);
+  });
+}
+
+async function uploadFiles(preset, files, draw) {
+  for (const file of files) {
+    toast(M.uploading.replace("{name}", file.name));
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    }).catch(() => null);
+    const reply = data === null ? { ok: false, message: "" }
+      : await api("/api/context-files", { name: file.name, data }).catch(() => ({ ok: false, message: "" }));
+    if (!reply.ok) {
+      toast(M.upload_failed.replace("{name}", file.name).replace("{error}", reply.message || M.apply_failed));
+      continue;
+    }
+    if (!preset.files.some((f) => f.id === reply.file.id)) preset.files.push(reply.file);
+    draw();
+    updateDirty();
+  }
+}
+
 // ---------- обычные разделы ----------
 
+const visibleFields = (section) => section.fields.filter((f) => !f.quick && f.type !== "hidden");
+
 function renderSection(section) {
-  const fields = section.fields.filter((f) => !f.quick && f.type !== "hidden");
+  const fields = visibleFields(section);
   if (!fields.length) return null;
+  const inUse = section.key in meta.keys && saved.ai.provider === section.key;
   return el("section", { id: section.key },
     el("h2", {}, section.title,
+      inUse ? el("span", { class: "badge accent" }, M.in_use) : null,
       section.restart ? el("span", { class: "badge", title: M.restart_title }, M.restart_badge) : null),
     section.description ? el("p", { class: "section-desc" }, section.description) : null,
     fields.map((field) => renderField(section, field)));
@@ -349,10 +463,10 @@ function renderField(section, field) {
       el("label", { htmlFor: id }, field.label, badge),
       field.help ? el("div", { class: "help" }, field.help) : null,
       el("div", { class: "error", id: "error-" + id })),
-    el("div", { class: "control" }, buildControl(field, id, binding)));
+    el("div", { class: "control" }, buildControl(field, id, binding, section.key)));
 }
 
-function buildControl(field, id, { get, set }) {
+function buildControl(field, id, { get, set }, sectionKey) {
   switch (field.type) {
     case "bool":
       return el("label", { class: "switch" },
@@ -393,7 +507,7 @@ function buildControl(field, id, { get, set }) {
       return [area, reset];
     }
 
-    case "secret": return buildSecret(id, set);
+    case "secret": return buildSecret(sectionKey, id, set);
     case "hotkey": return buildHotkey(id, get, set);
 
     default: {
@@ -406,12 +520,14 @@ function buildControl(field, id, { get, set }) {
   }
 }
 
-function buildSecret(id, set) {
-  const placeholder = meta.api_key_set ? M.key_saved : meta.api_key_env ? M.key_env : M.key_empty;
+function buildSecret(provider, id, set) {
+  const key = meta.keys[provider];
+  const placeholder = key.set ? M.key_saved
+    : key.env ? M.key_env.replace("{env}", key.env_name) : M.key_empty.replace("{prefix}", key.prefix);
   // Обычное текстовое поле, скрытое стилем, а не type="password": иначе Edge принимает его за форму входа
   // и предлагает «сохранить пароль». Значение берём из values — при перерисовке страницы
   // вставленный, но ещё не сохранённый ключ не пропадает.
-  const input = el("input", { type: "text", id, class: "masked", placeholder, value: values.gemini.api_key || "",
+  const input = el("input", { type: "text", id, class: "masked", placeholder, value: values[provider].api_key || "",
     autocomplete: "off", spellcheck: false, "data-lpignore": "true", "data-1p-ignore": "true",
     oninput: () => set(input.value.trim() || null) });
   const show = el("button", { type: "button", onclick: () => {
@@ -424,15 +540,16 @@ function buildSecret(id, set) {
     result.className = "result";
     result.textContent = M.testing;
     const key = input.value.trim() || null;
-    const reply = await api("/api/test-gemini", { api_key: key, model: values.gemini.answer_model });
+    const reply = await api("/api/test-ai", { provider, api_key: key, model: values[provider].answer_model });
     let message = reply.message;
     if (reply.ok && key) {
       // Рабочий ключ сразу сохраняем — так он не потеряется, даже если забыть нажать «Сохранить»
-      const stored = await api("/api/settings", { values: { gemini: { api_key: key } } }).catch(() => ({ ok: false }));
+      const stored = await api("/api/settings", { values: { [provider]: { api_key: key } } }).catch(() => ({ ok: false }));
       if (stored.ok) {
         version = stored.version;
-        meta.api_key_set = true;
-        values.gemini.api_key = null;
+        meta.keys[provider].set = true;
+        values[provider].api_key = null;
+        document.getElementById("control").replaceWith(renderControls());
         input.value = "";
         input.placeholder = M.key_saved;
         message += ". " + M.key_stored;
@@ -513,6 +630,7 @@ async function refresh() {
     }
     version = settings.version;
     document.getElementById("control").replaceWith(renderControls());
+    renderSwitcher();
     updateDirty();
     return;
   }
@@ -534,6 +652,16 @@ function observeSections() {
   document.querySelectorAll("section").forEach((s) => observer.observe(s));
 }
 
+
+// Программа закрылась (или упала): окно без неё бесполезно — сообщаем и закрываемся.
+let failures = 0;
+function serverGone() {
+  if (++failures < 4) return;
+  document.body.replaceChildren(Object.assign(document.createElement("div"), {
+    className: "loading", textContent: (typeof M !== "undefined" && M.app_closed) || "Smart Overlay closed" }));
+  window.close();
+}
+
 async function pollStatus() {
   const dot = document.getElementById("status-dot");
   const text = document.getElementById("status-text");
@@ -542,14 +670,18 @@ async function pollStatus() {
     dot.style.background = STATUS_COLORS[status.kind] || STATUS_COLORS.idle;
     text.textContent = status.text;
     runtime = status.runtime;
+    document.getElementById("spent").textContent =
+      status.claude_today > 0 ? M.spent_today.replace("{spent}", "$" + status.claude_today.toFixed(2)) : "";
     for (const key of Object.keys(RUNTIME_TEXT)) {
       const input = document.getElementById(`control-runtime-${key}`);
       if (input) input.checked = Boolean(runtime[key]);
     }
+    failures = 0;
     if (schema.length && status.version !== version) await refresh();
   } catch {
     dot.style.background = STATUS_COLORS.error;
     text.textContent = M.not_running || "…";
+    serverGone();
   }
 }
 

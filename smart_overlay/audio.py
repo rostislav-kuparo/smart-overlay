@@ -131,6 +131,7 @@ class PhraseSegmenter:
         self._pre_roll: deque[np.ndarray] = deque(maxlen=max(1, pre_roll_ms // FRAME_MS))
         self._pending = np.zeros(0, dtype=np.float32)
         self._last_audio = time.monotonic()
+        self.last_onset = 0.0  # когда в последний раз началась речь (time.monotonic())
         self._clear_phrase()
 
     def _clear_phrase(self) -> None:
@@ -169,6 +170,7 @@ class PhraseSegmenter:
         if not self._phrase:
             self._pre_roll.append(frame)
             if prob >= self._on:
+                self.last_onset = time.monotonic()
                 self._phrase = list(self._pre_roll)
                 self._pre_roll.clear()
                 self._speech_frames = 1
