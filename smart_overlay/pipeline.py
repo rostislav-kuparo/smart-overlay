@@ -22,12 +22,13 @@ from difflib import SequenceMatcher
 
 from PySide6.QtCore import QObject, Signal
 
+from . import answer_bank
 from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
 from .config import active_preset
 from .detector import looks_like_question, mentions_name, name_stems
 from .history import HistoryStore
 from .i18n import msg
-from .llm import PROVIDER_NAMES, Repeat, make_client, provider, resolve_api_key, user_names
+from .llm import PROVIDER_NAMES, Repeat, make_client, other_provider, provider, resolve_api_key, user_names
 from .screenshot import grab_screen
 from .transcriber import Transcriber
 from .usage import Usage, UsageStore, format_cost, format_tokens
@@ -148,6 +149,7 @@ class Pipeline:
         self._last_onset = 0.0  # когда в последний раз началась речь — чтобы заметить продолжение после вопроса
         # Номер ответа → с чем его задавали: чтобы переспросить у другой модели из окна ответа
         self._asked: OrderedDict[int, dict] = OrderedDict()
+        self._bank_shown: dict[int, float] = {}  # номер вопроса из банка ответов → когда его ответ показали
         self._audio_thread: threading.Thread | None = None
         self._listening = False  # модель загружена и звук захватывается
 
@@ -270,7 +272,8 @@ class Pipeline:
             if self._cfg["detector"]["use_llm_check"]:  # без проверки моделью окно ложных ответов было бы велико
                 self._addressed_until = now + ADDRESSED_S
             return True
-        return looks_like_question(text) or now < self._addressed_until
+        # «Питання номер три» — не вопрос по форме, но в банке ответов на него есть готовый ответ
+        return looks_like_question(text) or now < self._addressed_until or self._bank_hit(text) is not None
 
     def _load_transcriber(self) -> Transcriber | None:
         w = self._cfg["whisper"]
@@ -322,8 +325,18 @@ class Pipeline:
 
     def _on_candidate(self, lines: list[str], ended_at: float, phrase_id: int | None,
                       heard_at: float | None = None) -> None:
-        shot = self._shots.submit(self._grab_screenshot)  # снимок делается, пока модель проверяет вопрос
         heard = lines[-1]
+        if (hit := self._bank_hit(heard)) is not None:
+            # Вопрос из банка ответов («питання 3» или сам вопрос): готовый ответ — сразу, без проверки и модели
+            if time.monotonic() - self._bank_shown.get(hit.item.number, -REPEAT_WINDOW_S) < REPEAT_WINDOW_S:
+                log.info("Вопрос %d из банка ответов только что показан — пропускаю", hit.item.number)
+                self._log_event(status="repeat", kind="auto", heard=heard, question=hit.item.question,
+                                context=lines, phrase_id=phrase_id)
+                return
+            self._remember_question(hit.item.question)
+            self._answer_from_bank(hit, ended_at, kind="auto", heard=heard, lines=lines, phrase_id=phrase_id)
+            return
+        shot = self._shots.submit(self._grab_screenshot)  # снимок делается, пока модель проверяет вопрос
         question = heard
         check_ms = None
         record = {"kind": "auto", "heard": heard, "context": lines, "phrase_id": phrase_id}
@@ -455,6 +468,14 @@ class Pipeline:
         service: str | None = None,
     ) -> None:
         lines = context if context is not None else self._recent_lines()
+        # Банк ответов: на вопрос из заранее загруженного списка ответ уже готов. Кнопка «другая модель» (service)
+        # — это просьба спросить модель, банк тогда не смотрим.
+        if service is None and (hit := self._bank_hit(question or (lines[-1] if lines else ""), heard)) is not None:
+            if early is not None:
+                early.close()
+            self._answer_from_bank(hit, ended_at, kind=kind, heard=heard, lines=lines, check_ms=check_ms,
+                                   phrase_id=phrase_id)
+            return
         record = {"kind": kind, "heard": heard, "question": question or "", "context": lines,
                   "check_ms": check_ms, "phrase_id": phrase_id}
         try:
@@ -531,6 +552,37 @@ class Pipeline:
                 still_answering = self._answering
         if not failed and not still_answering:
             self.refresh_status()
+
+    def _bank_hit(self, *texts: str) -> answer_bank.BankHit | None:
+        """Вопрос из банка ответов активного пресета, о котором говорит первый подходящий из текстов."""
+        try:
+            bank = answer_bank.active_bank(self._cfg)
+            return next((hit for text in texts if text and (hit := answer_bank.match(bank, text))), None)
+        except Exception:
+            log.exception("Ошибка поиска в банке ответов")
+            return None
+
+    def _answer_from_bank(self, hit: answer_bank.BankHit, ended_at: float | None = None, *, kind: str,
+                          heard: str, lines: list[str], check_ms: int | None = None,
+                          phrase_id: int | None = None) -> None:
+        """Показывает готовый ответ из банка: одно окно, весь текст сразу, без запроса к модели."""
+        item = hit.item
+        log.info("Ответ из банка: вопрос %d (найден по %s%s)", item.number,
+                 "номеру" if hit.by == "number" else "тексту", f", сходство {hit.score}" if hit.by == "text" else "")
+        answer_id = next(_answer_ids)
+        # Переспросить у модели из окна ответа можно и здесь — если готовый ответ не подошёл
+        self._asked[answer_id] = {"question": item.question, "heard": heard, "lines": lines, "screenshot": None}
+        while len(self._asked) > REMEMBERED_ANSWERS:
+            self._asked.popitem(last=False)
+        event_id = self._log_event(status="answering", model=msg("bank.model"), kind=kind, heard=heard,
+                                   question=item.question, context=lines, check_ms=check_ms, phrase_id=phrase_id)
+        # Сервис «ответившего» — другой, чем выбранный: тогда кнопка в окне предложит спросить выбранную модель
+        self._events.question.emit(answer_id, item.question, msg("bank.model"), other_provider(provider(self._cfg)))
+        self._events.answer_chunk.emit(answer_id, item.answer)
+        self._events.answer_done.emit(answer_id, msg("bank.usage", number=item.number))
+        self._bank_shown[item.number] = time.monotonic()
+        self._log_update(event_id, status="answered", answer=item.answer,
+                         wait_ms=_ms_since(ended_at) if ended_at is not None else 0, answer_ms=0)
 
     def _grab_screenshot(self) -> bytes | None:
         shot_cfg = self._cfg["screenshot"]

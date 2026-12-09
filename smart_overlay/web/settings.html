@@ -104,6 +104,17 @@
   .file button:hover { color: var(--danger); }
   .files-hint { width: 100%; margin-top: 2px; color: var(--muted); font-size: 12px; }
   .files-hint.warn { color: var(--warn); }
+  .bank { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .bank summary { cursor: pointer; font-weight: 600; }
+  .bank summary small { color: var(--muted); font-weight: 400; }
+  .bank-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
+  .bank-list { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 4px; }
+  .bank-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+  .bank-q { margin-bottom: 6px; white-space: pre-wrap; }
+  .preset .bank-item textarea { min-height: 70px; font: inherit; font-size: 13px; }
+  .bank-meta { display: flex; align-items: center; gap: 12px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .bank-meta .warn { color: var(--warn); }
+  button.link.danger { color: var(--danger); }
   .preset.drop { border-style: dashed; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
   .switcher { display: inline-flex; flex: none; padding: 2px; border: 1px solid var(--border); border-radius: 9px;
               background: var(--panel); }
@@ -351,7 +362,7 @@ function renderPresets() {
       el("div", { class: "error", id: "error-" + id }),
       el("textarea", { rows: 5, value: preset.context, placeholder: M.preset_context_ph,
         oninput: (e) => { preset.context = e.target.value; updateDirty(); } }),
-      renderFiles(preset, index, draw));
+      renderFiles(preset, index, draw), renderBank(preset));
   };
   const draw = () => {
     const items = values.presets.items;
@@ -432,6 +443,155 @@ async function uploadFiles(preset, files, draw) {
     draw();
     updateDirty();
   }
+}
+
+// ---------- банк ответов пресета: хранится отдельно от настроек, изменения применяются сразу ----------
+
+const banks = {};  // название пресета → { bank, job } — последний ответ сервера
+const openBanks = new Set();
+let bankTimer = null;
+
+const bankHolders = (name) => [...document.querySelectorAll("details.bank")].filter((d) => d.dataset.preset === name);
+const readBase64 = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(file);
+});
+
+function renderBank(preset) {
+  const name = preset.name;
+  const holder = el("details", { class: "bank", open: openBanks.has(name) },
+    el("summary", {}, M.bank_title, el("small", { class: "bank-count" })), el("div", { class: "bank-body" }));
+  holder.dataset.preset = name;
+  if (!name || !saved.presets.items.some((p) => p.name === name)) {
+    holder.querySelector(".bank-body").append(el("p", { class: "files-hint" }, M.bank_unsaved));
+    return holder;
+  }
+  holder.addEventListener("toggle", () => { holder.open ? openBanks.add(name) : openBanks.delete(name); });
+  if (banks[name]) fillBank(holder, banks[name]);
+  else loadBank(name);
+  return holder;
+}
+
+async function loadBank(name) {
+  const reply = await api("/api/bank?preset=" + encodeURIComponent(name)).catch(() => null);
+  if (reply && reply.ok) showBank(name, reply);
+}
+
+function showBank(name, reply) {
+  banks[name] = reply;
+  bankHolders(name).forEach((holder) => fillBank(holder, reply));
+  clearTimeout(bankTimer);
+  const running = Object.keys(banks).filter((n) => banks[n].job && banks[n].job.running);
+  if (running.length) bankTimer = setTimeout(() => running.forEach(loadBank), 1200);
+}
+
+async function bankAction(name, path, extra = {}) {
+  const reply = await api("/api/bank/" + path, { preset: name, ...extra }).catch(() => ({ ok: false }));
+  if (!reply.ok) { toast(reply.message || M.apply_failed); return null; }
+  showBank(name, reply);
+  return reply;
+}
+
+async function uploadQuestions(name, file) {
+  if (!file) return;
+  toast(M.uploading.replace("{name}", file.name));
+  const data = await readBase64(file).catch(() => null);
+  const reply = data === null ? null : await bankAction(name, "questions", { name: file.name, data });
+  if (reply) toast(M.bank_loaded.replace("{n}", reply.bank.items.length));
+}
+
+function bankJobText(job) {
+  const key = job.running ? "bank_progress" : job.cancelled ? "bank_stopped" : "bank_finished";
+  const parts = [M[key].replace("{done}", job.done).replace("{total}", job.total)];
+  if (job.failed) parts.push(M.bank_failed.replace("{n}", job.failed));
+  if (job.cost) parts.push(M.bank_cost.replace("{cost}", job.cost));
+  if (job.error) parts.push(job.error);
+  return parts.join(" · ");
+}
+
+function fillBank(holder, { bank, job }) {
+  const name = holder.dataset.preset;
+  const items = bank.items;
+  const running = Boolean(job && job.running);
+  const ready = items.filter((item) => item.answer.trim()).length;
+  holder.querySelector(".bank-count").textContent =
+    items.length ? " · " + M.bank_count.replace("{ready}", ready).replace("{total}", items.length) : "";
+  const picker = el("input", { type: "file", hidden: true, accept: ".txt,.md,.docx,.json,.csv",
+    onchange: () => { uploadQuestions(name, picker.files[0]); picker.value = ""; } });
+  let generate = null;
+  if (running) {
+    generate = el("button", { type: "button", onclick: () => bankAction(name, "cancel") }, M.bank_cancel);
+  } else if (ready < items.length) {
+    generate = el("button", { type: "button", class: "primary", onclick: () => bankAction(name, "generate") },
+      M.bank_generate);
+  } else if (items.length) {
+    generate = el("button", { type: "button", onclick: () => confirm(M.bank_regenerate_confirm)
+      && bankAction(name, "generate", { numbers: items.map((item) => item.number) }) }, M.bank_regenerate_all);
+  }
+  const body = holder.querySelector(".bank-body");
+  // Кнопки пересоздаём, только когда меняется их набор: прогресс опрашивается каждую секунду, и пересозданная
+  // посреди нажатия кнопка («Остановить») это нажатие потеряла бы
+  const headKey = JSON.stringify([running, items.length, ready < items.length, bank.source]);
+  let head = body.querySelector(".bank-head");
+  if (!head || head.dataset.key !== headKey) {
+    head = el("div", { class: "bank-head" },
+      el("p", { class: "files-hint" }, M.bank_hint),
+      el("div", { class: "bank-actions" },
+        el("button", { type: "button", disabled: running, onclick: () => picker.click() },
+          "+ " + (items.length ? M.bank_replace : M.bank_upload)), picker, generate,
+        items.length && !running ? el("button", { type: "button", class: "link danger",
+          onclick: () => confirm(M.bank_clear_confirm) && bankAction(name, "clear") }, M.bank_clear) : null),
+      bank.source ? el("div", { class: "files-hint" }, M.bank_source.replace("{name}", bank.source)) : null,
+      el("div", { class: "files-hint bank-progress" }));
+    head.dataset.key = headKey;
+  }
+  const progress = head.querySelector(".bank-progress");
+  progress.textContent = job ? bankJobText(job) : "";
+  progress.classList.toggle("warn", Boolean(job && job.error));
+  let list = body.querySelector(".bank-list");
+  if (!list) list = el("div", { class: "bank-list" });
+  // Строки с ответами не пересоздаём: иначе обновление прогресса сбросит курсор в поле, которое сейчас правят
+  const rows = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const ordered = items.map((item) => {
+    const key = item.number + "\n" + item.question;
+    const row = rows.get(key) || bankRow(name, item);
+    row.dataset.key = key;
+    row.update(item, job, running);
+    return row;
+  });
+  if (!same(ordered.map((r) => r.dataset.key), [...list.children].map((r) => r.dataset.key))) list.replaceChildren(...ordered);
+  if (body.firstChild !== head || head.nextSibling !== list) body.replaceChildren(head, list);
+}
+
+function bankRow(name, item) {
+  const answer = el("textarea", { rows: 4, placeholder: M.bank_answer_ph,
+    oninput: () => { answer.dataset.dirty = "1"; },
+    onchange: async () => {
+      if (await bankAction(name, "answer", { number: item.number, answer: answer.value })) {
+        delete answer.dataset.dirty;
+        toast(M.bank_saved);
+      }
+    } });
+  const status = el("span");
+  const regenerate = el("button", { type: "button", class: "link",
+    onclick: () => bankAction(name, "generate", { numbers: [item.number] }) }, "↻ " + M.bank_regenerate);
+  const remove = el("button", { type: "button", class: "link danger", title: M.bank_remove, "aria-label": M.bank_remove,
+    onclick: () => bankAction(name, "delete", { number: item.number }) }, "✕");
+  const row = el("div", { class: "bank-item" },
+    el("div", { class: "bank-q" }, el("b", {}, item.number + ". "), item.question), answer,
+    el("div", { class: "bank-meta" }, status, el("span", { class: "spacer" }), regenerate, remove));
+  row.update = (item, job, running) => {
+    const writing = Boolean(job && job.running && job.current.includes(item.number));
+    status.className = item.error && !writing ? "warn" : "";
+    status.textContent = writing ? M.bank_writing : item.error ? item.error
+      : !item.answer ? M.bank_no_answer : item.edited ? M.bank_edited : item.model;
+    if (document.activeElement !== answer && !answer.dataset.dirty) answer.value = item.answer;
+    regenerate.disabled = running;
+    remove.disabled = running;
+  };
+  return row;
 }
 
 // ---------- обычные разделы ----------
