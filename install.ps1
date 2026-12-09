@@ -32,6 +32,20 @@ Write-Host 'Устанавливаю зависимости (в первый р�
 & $python -m pip install --editable $root
 if ($LASTEXITCODE) { throw 'pip install завершился с ошибкой' }
 
+# Новые окна ответов (проба) — на Electron. Нужен Node.js; без него остаются обычные окна.
+$electronDir = Join-Path $root 'electron'
+if (Get-Command npm -ErrorAction SilentlyContinue) {
+    Write-Host 'Устанавливаю Electron для новых окон ответов (около 150 МБ)...'
+    Push-Location $electronDir
+    try {
+        npm install --no-fund --no-audit
+        # npm иногда пропускает скачивание самого Electron — докачиваем явно
+        if (-not (Test-Path 'node_modules\electron\dist\electron.exe')) { node 'node_modules\electron\install.js' }
+    } finally { Pop-Location }
+} else {
+    Write-Host 'Node.js не найден — новые окна ответов (Electron) не установлены, работают обычные.'
+}
+
 $targets = @($startMenuLink)
 if ($Desktop) { $targets += $desktopLink }
 $shell = New-Object -ComObject WScript.Shell

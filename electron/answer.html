@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<title>Smart Overlay</title>
+<link rel="stylesheet" href="node_modules/katex/dist/katex.min.css">
+<link rel="stylesheet" href="answer.css">
+</head>
+<body>
+<header id="header">
+  <div id="question"></div>
+  <div id="buttons">
+    <button id="reask" class="pill" hidden></button>
+    <button id="stop" class="icon" hidden>
+      <svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>
+    </button>
+    <button id="copy" class="icon" hidden>
+      <svg class="copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6"/><path d="M3 10.5V4.6C3 3.7 3.7 3 4.6 3h5.9"/></svg>
+      <svg class="check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg>
+    </button>
+    <button id="close" class="icon">
+      <svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+    </button>
+  </div>
+</header>
+<div id="meta"></div>
+<main id="answer">
+  <div id="skeleton"><span></span><span></span><span></span></div>
+  <div id="stable"></div>
+  <div id="tail"></div>
+</main>
+<div id="error" hidden></div>
+<script src="node_modules/markdown-it/dist/browser/markdown-it.umd.min.js"></script>
+<script src="node_modules/katex/dist/katex.min.js"></script>
+<script src="answer.js"></script>
+</body>
+</html>

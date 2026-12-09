@@ -4,12 +4,13 @@ import json
 import logging
 import os
 import threading
+from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QActionGroup, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import app_windows, context_files
+from . import app_windows, context_files, electron_ui
 from .config import INSTANCE_PATH, PROVIDERS, ConfigStore, restart_needed
 from .history import HistoryStore
 from .hotkeys import HotkeyListener, pretty_hotkey
@@ -53,7 +54,11 @@ class Controller(QObject):
         self.overlay.settings_clicked.connect(lambda: self.server.open_window())
         self.overlay.moved.connect(self._on_overlay_moved)
         self.overlay.resized.connect(self._on_overlay_resized)
-        self.answers: dict[int, AnswerWindow] = {}  # открытые окна ответов, в порядке открытия
+        # открытые окна ответов, в порядке открытия: на Qt или на Electron (см. electron_ui)
+        self.answers: dict[int, AnswerWindow | electron_ui.ElectronAnswer] = {}
+        self._electron: electron_ui.ElectronHost | None = None
+        if self._answers_engine(cfg) == "electron":
+            self._electron_host()  # запускаем заранее: первое окно ответа откроется сразу
         self.events.status.connect(self._on_status)
         self.events.transcript.connect(self.overlay.set_transcript)
         self.events.question.connect(self._open_answer)
@@ -182,8 +187,18 @@ class Controller(QObject):
         # Кнопка «↻ другая модель»: например, Gemini ответил невнятно — переспросить у Claude
         other = other_provider(service) if service in PROVIDER_NAMES else ""
         reask = (other, PROVIDER_NAMES[other]) if other and resolve_api_key(cfg, other) else None
-        window = AnswerWindow(cfg["overlay"], answer_id, question, cfg["presets"]["active"],
-                              cfg["answers"]["max_height_ratio"], model, reask)
+        host = self._electron_host() if self._answers_engine(cfg) == "electron" else None
+        if host is not None:
+            strings = {key: msg("answer." + key, seconds="{seconds}", first="{first}", total="{total}")
+                       for key in electron_ui.STRING_KEYS}
+            strings["reask"] = msg("answer.reask", name=reask[1]) if reask else ""
+            meta = " · ".join(filter(None, [datetime.now().strftime("%H:%M:%S"), cfg["presets"]["active"], model]))
+            window = host.open_answer(answer_id, question=question, meta=meta, other=reask, strings=strings,
+                                      style=electron_ui.style_of(cfg["overlay"]),
+                                      max_ratio=cfg["answers"]["max_height_ratio"])
+        else:
+            window = AnswerWindow(cfg["overlay"], answer_id, question, cfg["presets"]["active"],
+                                  cfg["answers"]["max_height_ratio"], model, reask)
         window.closed.connect(self._on_answer_closed)
         window.reask_requested.connect(lambda number, name: self.pipeline.reask(number, name))
         window.stop_requested.connect(cancel_answer)
@@ -200,6 +215,26 @@ class Controller(QObject):
         window.place(x + step, y + step, place["width"] or cfg["overlay"]["width"], place["height"])
         window.show()
         self._tray_rebuild.start()
+
+    @staticmethod
+    def _answers_engine(cfg: dict) -> str:
+        # SMART_OVERLAY_UI=electron|qt — попробовать другие окна, не меняя настроек
+        return os.environ.get("SMART_OVERLAY_UI") or cfg["answers"]["engine"]
+
+    def _electron_host(self) -> electron_ui.ElectronHost | None:
+        """Процесс Electron для окон ответов; None — не установлен или не запустился, тогда окна на Qt."""
+        if self._electron is None:
+            self._electron = electron_ui.ElectronHost()
+            self._electron.died.connect(self._on_electron_died)
+        if not self._electron.alive and not self._electron.start():
+            return None
+        return self._electron
+
+    @Slot()
+    def _on_electron_died(self) -> None:
+        log.warning("Electron завершился — открытые в нём окна ответов закрыты, новые откроются заново")
+        for window in [w for w in self.answers.values() if isinstance(w, electron_ui.ElectronAnswer)]:
+            window.close()
 
     def _with_answer(self, answer_id: int, method: str, *args) -> None:
         window = self.answers.get(answer_id)
@@ -432,6 +467,8 @@ class Controller(QObject):
         app_windows.close_all()
         for answer_id in list(self.answers):
             cancel_answer(answer_id)
+        if self._electron is not None:
+            self._electron.stop()
         self.pipeline.stop()
         self._hotkeys_suspended = True
         self._restart_hotkeys()

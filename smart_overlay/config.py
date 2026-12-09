@@ -474,6 +474,17 @@ SCHEMA: tuple[Section, ...] = (
                 "Side effect: they are also invisible in screen recordings and screen sharing.")),
     )),
     Section("answers", T("Окна ответов", "Вікна відповідей", "Answer windows"), (
+        Field("engine", "qt", T("Вид окон ответов", "Вигляд вікон відповідей", "Answer window style"),
+              T("Новые окна на Electron — проба: плавный вывод текста, формулы и таблицы как в браузере. "
+                "Нужна папка electron с установленным Electron; без неё окна остаются обычными.",
+                "Нові вікна на Electron — проба: плавне виведення тексту, формули й таблиці як у браузері. "
+                "Потрібна тека electron зі встановленим Electron; без неї вікна лишаються звичайними.",
+                "New Electron windows (preview): smooth text, browser-quality formulas and tables. "
+                "Needs the electron folder with Electron installed; otherwise the usual windows are used."),
+              kind="select", options=(
+                  ("qt", T("Обычные", "Звичайні", "Classic")),
+                  ("electron", T("Новые (Electron, проба)", "Нові (Electron, проба)", "New (Electron, preview)")),
+              )),
         Field("position", "below", T("Где открывать новое окно", "Де відкривати нове вікно", "Where new windows open"),
               T("Окна открываются лесенкой, если открыто несколько. Если перетащить окно ответа мышью, новые будут "
                 "открываться там же.",
