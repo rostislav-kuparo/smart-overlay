@@ -46,16 +46,18 @@ def pretty_hotkey(combo: str) -> str:
 class HotkeyListener(threading.Thread):
     """Регистрирует сочетания и вызывает on_hotkey(имя) из своего потока."""
 
-    def __init__(self, bindings: dict[str, str], on_hotkey: Callable[[str], None]):
+    def __init__(self, bindings: dict[str, str], on_hotkey: Callable[[str], None], first_id: int = 1):
+        """first_id — с какого номера регистрировать сочетания (у второго слушателя — свои номера)."""
         super().__init__(name="hotkeys", daemon=True)
         self._bindings = bindings
+        self._first_id = first_id
         self._on_hotkey = on_hotkey
         self._thread_id: int | None = None
 
     def run(self) -> None:
         self._thread_id = kernel32.GetCurrentThreadId()
         names: dict[int, str] = {}
-        for hotkey_id, (name, combo) in enumerate(self._bindings.items(), start=1):
+        for hotkey_id, (name, combo) in enumerate(self._bindings.items(), start=self._first_id):
             if not combo:
                 continue
             try:

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import app_windows, context_files
 from .config import INSTANCE_PATH, PROVIDERS, ConfigStore, restart_needed
+from .glass_overlay import GlassController
 from .history import HistoryStore
 from .hotkeys import HotkeyListener, pretty_hotkey
 from .i18n import msg, tr
@@ -97,6 +98,12 @@ class Controller(QObject):
         self._hotkeys_resume = QTimer(self, singleShot=True, interval=HOTKEYS_RESUME_MS)
         self._hotkeys_resume.timeout.connect(lambda: self._set_hotkeys_enabled(True))
         self._restart_hotkeys()
+
+        # Письмо на стекле: ответы точками прямо на экране (glass.py, glass_overlay.py)
+        self.glass = GlassController(self.store.get, self.usage)
+        self.glass.changed.connect(lambda: self._tray_rebuild.start())
+        self.events.hotkey.connect(self._on_glass_hotkey)
+        app.aboutToQuit.connect(self.glass.shutdown)
 
         self._tray = QSystemTrayIcon(QIcon(str(ICON_PATH)), self)
         self._tray.activated.connect(
@@ -344,6 +351,7 @@ class Controller(QObject):
                         lambda on: self._set_setting("overlay", "click_through", on))
         self._add_check(menu, "tray.move", self.runtime["move_mode"], self.set_move_mode)
         menu.addAction(msg("tray.ask"), lambda: self.pipeline.ask_now())
+        self._add_glass_menu(menu, cfg)
         if self.answers:
             menu.addAction(msg("tray.close_answers", n=len(self.answers)), self.close_all_answers)
         menu.addSeparator()
@@ -399,6 +407,22 @@ class Controller(QObject):
         if not self._hotkeys_suspended:
             self._hotkeys = HotkeyListener(dict(self.store.get()["hotkeys"]), self.events.hotkey.emit)
             self._hotkeys.start()
+
+    # ---------- письмо на стекле ----------
+
+    @Slot(str)
+    def _on_glass_hotkey(self, name: str) -> None:
+        if name == "glass":
+            self.glass.toggle()
+        elif name == "glass_rescan":
+            self.glass.rescan()
+
+    def _add_glass_menu(self, menu: QMenu, cfg: dict) -> None:
+        if not cfg["glass"]["enabled"]:
+            return
+        self._add_check(menu, "tray.glass", self.glass.active, lambda on: self.glass.scan() if on else self.glass.clear())
+        if self.glass.active:
+            menu.addAction(msg("tray.glass_rescan"), self.glass.rescan)
 
     # ---------- прочее ----------
 

@@ -418,6 +418,41 @@ SCHEMA: tuple[Section, ...] = (
               min=640, max=3840, step=80),
         Field("jpeg_quality", 80, T("Качество JPEG", "Якість JPEG", "JPEG quality"), min=30, max=95, step=5),
     )),
+    # ---------- письмо на стекле (glass.py) ----------
+    Section("glass", T("Письмо на стекле", "Написи на склі", "Writing on glass"), (
+        Field("enabled", True, T("Ответы прямо на экране", "Відповіді просто на екрані", "Answers right on the screen"),
+              T("Горячая клавиша — снимок экрана, и у каждого пропуска, вопроса или варианта ответа появляется точка "
+                "с коротким ответом. Ещё раз — убрать.",
+                "Гаряча клавіша — знімок екрана, і біля кожного пропуску, питання чи варіанта відповіді з'являється "
+                "крапка з короткою відповіддю. Ще раз — прибрати.",
+                "A hotkey takes a screenshot and puts a dot with a short answer next to every blank, question or "
+                "answer option. Press it again to clear."),
+              quick=True),
+        Field("monitor", 0, T("Монитор", "Монітор", "Monitor"),
+              T("«Под курсором» — тот монитор, где сейчас мышь.", "«Під курсором» — той монітор, де зараз миша.",
+                "“Under the cursor” — the monitor the mouse is on."), kind="monitor"),
+        Field("max_side", 2560, T("Размер снимка, px", "Розмір знімка, px", "Screenshot size, px"),
+              T("Больше — точнее метки на мелком тексте, но дольше и дороже. Claude получает не больше 2576.",
+                "Більше — точніші мітки на дрібному тексті, але довше й дорожче. Claude отримує не більше 2576.",
+                "Larger is more precise on small text but slower and pricier. Claude gets at most 2576."),
+              min=1024, max=3840, step=128),
+        Field("claude_effort", "medium", T("Глубина размышлений Claude", "Глибина міркувань Claude", "Claude effort"),
+              T("На «низкой» Claude (особенно Haiku) часто ставит метку варианта ответа не на ту строку. "
+                "«Средняя» — точно и всё ещё быстро.",
+                "На «низькій» Claude (особливо Haiku) часто ставить мітку варіанта відповіді не на той рядок. "
+                "«Середня» — точно й усе ще швидко.",
+                "On “low”, Claude (especially Haiku) often puts the mark for an answer option on the wrong line. "
+                "“Medium” is accurate and still fast."),
+              kind="select", options=CLAUDE_EFFORTS),
+        Field("esc_clears", True, T("Esc убирает метки", "Esc прибирає мітки", "Esc clears the marks"),
+              T("Пока метки на экране, Esc не доходит до других программ.",
+                "Поки мітки на екрані, Esc не доходить до інших програм.",
+                "While marks are shown, Esc doesn't reach other apps.")),
+    ), description=T(
+        "Сервис и пресет — те же, что для обычных ответов. Горячие клавиши — в разделе «Горячие клавиши».",
+        "Сервіс і пресет — ті самі, що для звичайних відповідей. Гарячі клавіші — у розділі «Гарячі клавіші».",
+        "Uses the same service and preset as regular answers. Hotkeys are in the Hotkeys section.",
+    )),
     Section("overlay", T("Строка состояния и вид окон", "Рядок стану та вигляд вікон", "Status window and look"), (
         Field("position", "top-right", T("Положение строки состояния", "Розташування рядка стану",
                                          "Status window position"),
@@ -550,6 +585,10 @@ SCHEMA: tuple[Section, ...] = (
                                               "Scroll the latest answer up")),
         _hotkey("scroll_down", "ctrl+alt+down", T("Прокрутить последний ответ вниз", "Прокрутити останню відповідь униз",
                                                   "Scroll the latest answer down")),
+        _hotkey("glass", "ctrl+alt+w", T("Ответы на экране: показать / убрать", "Відповіді на екрані: показати / прибрати",
+                                         "Answers on screen: show / clear")),
+        _hotkey("glass_rescan", "ctrl+alt+shift+w", T("Ответы на экране: пересканировать", "Відповіді на екрані: пересканувати",
+                                                "Answers on screen: rescan")),
         _hotkey("settings", "ctrl+alt+s", T("Открыть настройки", "Відкрити налаштування", "Open settings")),
         _hotkey("quit", "ctrl+alt+q", T("Выход", "Вихід", "Quit")),
     ), description=T(
