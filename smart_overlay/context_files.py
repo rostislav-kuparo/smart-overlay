@@ -99,11 +99,46 @@ def _decode_text(data: bytes) -> str | None:
     return None
 
 
-def _docx_text(data: bytes) -> str:
+def _docx_text(data: bytes, list_numbers: bool = False) -> str:
+    """Текст документа Word по абзацам. list_numbers — дописать номера пунктам нумерованных списков.
+
+    Номера автоматических списков Word хранит не в тексте, а в разметке абзаца — без этого «1.», «2.» пропадут.
+    Подпункты (второй уровень и глубже) остаются без номера: это продолжение пункта.
+    """
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         root = ElementTree.fromstring(archive.read("word/document.xml"))
-    paragraphs = ("".join(node.text or "" for node in p.iter(_WORD_NS + "t")) for p in root.iter(_WORD_NS + "p"))
-    return "\n".join(paragraphs)
+    lines, counters = [], {}
+    for paragraph in root.iter(_WORD_NS + "p"):
+        text = "".join(node.text or "" for node in paragraph.iter(_WORD_NS + "t"))
+        numbering = paragraph.find(f"{_WORD_NS}pPr/{_WORD_NS}numPr")
+        if list_numbers and numbering is not None and text.strip():
+            level = numbering.find(_WORD_NS + "ilvl")
+            if level is None or level.get(_WORD_NS + "val", "0") == "0":
+                list_id = numbering.find(_WORD_NS + "numId")
+                key = list_id.get(_WORD_NS + "val", "") if list_id is not None else ""
+                counters[key] = counters.get(key, 0) + 1
+                text = f"{counters[key]}. {text}"
+        lines.append(text)
+    return "\n".join(lines)
+
+
+def extract_text(name: str, data: bytes, list_numbers: bool = False) -> str:
+    """Текст присланного файла: Word, JSON или обычный текст. ValueError — это не текстовый файл."""
+    suffix = Path(name).suffix.lower()
+    if suffix == ".docx":
+        try:
+            text = _docx_text(data, list_numbers)
+        except (zipfile.BadZipFile, KeyError, ElementTree.ParseError):
+            raise ValueError(msg("error.file_type")) from None
+    elif suffix == ".json":
+        text = _json_text(data)
+        if text is None:
+            text = _decode_text(data)  # не разобрался как JSON — отправим как есть
+    else:
+        text = _decode_text(data)
+    if text is None or not text.strip():
+        raise ValueError(msg("error.file_type"))
+    return text
 
 
 def store_upload(name: str, data: bytes) -> dict:
@@ -118,20 +153,7 @@ def store_upload(name: str, data: bytes) -> dict:
         mime = IMAGES[suffix]
     else:
         mime = TEXT
-        if suffix == ".docx":
-            try:
-                text = _docx_text(data)
-            except (zipfile.BadZipFile, KeyError, ElementTree.ParseError):
-                raise ValueError(msg("error.file_type")) from None
-        elif suffix == ".json":
-            text = _json_text(data)
-            if text is None:
-                text = _decode_text(data)  # не разобрался как JSON — отправим как есть
-        else:
-            text = _decode_text(data)
-        if text is None or not text.strip():
-            raise ValueError(msg("error.file_type"))
-        data = text[:MAX_TEXT_CHARS].encode("utf-8")
+        data = extract_text(name, data)[:MAX_TEXT_CHARS].encode("utf-8")
     file_id = hashlib.sha256(data).hexdigest()[:32]
     CONTEXT_DIR.mkdir(parents=True, exist_ok=True)
     path = _path(file_id)
