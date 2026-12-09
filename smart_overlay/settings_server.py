@@ -21,7 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import app_windows
+from . import answer_bank, app_windows
+from .bank_generator import BankJobs
 from .config import CONFIG_PATH, LOCAL_DIR, LOG_PATH, ConfigStore, restart_needed, schema_json, validate
 from .context_files import MAX_FILE_BYTES, store_upload
 from .history import HistoryStore
@@ -83,6 +84,23 @@ def _first(query: dict, name: str, default: str = "") -> str:
     return query.get(name, [default])[0]
 
 
+def _follow_preset_renames(old: dict, new: dict) -> None:
+    """Банк ответов хранится по названию пресета: переименовали пресет — переносим и банк.
+
+    Как и активный пресет в config.validate, переименование узнаём по месту в списке.
+    """
+    before = [p["name"] for p in old["presets"]["items"]]
+    after = [p["name"] for p in new["presets"]["items"]]
+    if len(before) != len(after):
+        return
+    for was, now in zip(before, after):
+        if was != now and was not in after and now not in before:
+            try:
+                answer_bank.rename_bank(was, now)
+            except OSError:
+                log.exception("Не удалось перенести банк ответов «%s» → «%s»", was, now)
+
+
 class SettingsServer:
     def __init__(
         self,
@@ -97,6 +115,7 @@ class SettingsServer:
     ):
         self._usage = usage
         self._store = store
+        self.banks = BankJobs(store.get, usage)
         self._history = history
         self._on_changed = on_changed
         self._get_status = get_status
@@ -190,6 +209,7 @@ class SettingsServer:
             old, new = self._store.update(change)
         except _Rejected as e:
             return 400, {"ok": False, "errors": e.errors}
+        _follow_preset_renames(old, new)
         self._on_changed(old, new)
         restart = restart_needed(old, new)
         log.info("Настройки сохранены%s", " — перезапуск распознавания" if restart else "")
@@ -231,6 +251,61 @@ class SettingsServer:
         except OSError as e:
             log.exception("Не удалось сохранить файл контекста")
             return 200, {"ok": False, "message": str(e)}
+
+    # ---------- банк ответов пресета ----------
+
+    def _bank_preset(self, raw) -> str | None:
+        """Банк есть только у сохранённого пресета: название приходит из окна настроек — сверяем с настройками."""
+        name = str(raw or "")
+        return name if any(p["name"] == name for p in self._store.get()["presets"]["items"]) else None
+
+    def _bank_reply(self, preset: str, bank: answer_bank.AnswerBank | None = None, **extra) -> tuple[int, dict]:
+        bank = bank if bank is not None else self.banks.bank(preset)
+        return 200, {"ok": True, "bank": bank.to_json(), "job": self.banks.state(preset), **extra}
+
+    def get_bank(self, query: dict) -> dict:
+        preset = self._bank_preset(_first(query, "preset"))
+        if preset is None:
+            return {"ok": False, "message": msg("bank.no_preset")}
+        return self._bank_reply(preset)[1]
+
+    def bank_action(self, path: str, body: dict) -> tuple[int, dict]:
+        preset = self._bank_preset(body.get("preset"))
+        if preset is None:
+            return 200, {"ok": False, "message": msg("bank.no_preset")}
+        number = body.get("number")
+        if path == "questions":
+            try:
+                data = base64.b64decode(str(body.get("data") or ""), validate=True)
+                name = Path(str(body.get("name") or "")).name[:120]
+                items = answer_bank.parse_questions(name, data)
+            except (binascii.Error, ValueError) as e:
+                return 200, {"ok": False, "message": str(e) or msg("error.invalid")}
+            log.info("Банк ответов «%s»: %d вопросов из %s", preset, len(items), name)
+            return self._bank_reply(preset, self.banks.set_questions(preset, items, name))
+        if path == "generate":
+            numbers = body.get("numbers")
+            if numbers is not None and not (isinstance(numbers, list) and all(isinstance(n, int) for n in numbers)):
+                return 400, {"ok": False}
+            if error := self.banks.start(preset, numbers):
+                return 200, {"ok": False, "message": error}
+            return self._bank_reply(preset)
+        if path == "cancel":
+            self.banks.cancel(preset)
+            return self._bank_reply(preset)
+        if path == "clear":
+            self.banks.clear(preset)
+            return self._bank_reply(preset)
+        if not isinstance(number, int):
+            return 400, {"ok": False}
+        try:
+            if path == "answer":
+                return self._bank_reply(preset, self.banks.edit(preset, number, str(body.get("answer") or "")))
+            if path == "delete":
+                return self._bank_reply(preset, self.banks.remove(preset, number))
+        except KeyError:
+            return 200, {"ok": False, "message": msg("error.invalid")}
+        return 404, {"ok": False}
 
     def set_hotkeys(self, body: dict) -> tuple[int, dict]:
         # Пока пользователь записывает сочетание, наши глобальные клавиши отключены — иначе Windows
@@ -350,6 +425,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/status": self.owner.get_status,
             "/api/history": self.owner.get_history,
             "/api/history/phrases": self.owner.get_phrases,
+            "/api/bank": self.owner.get_bank,
         }
         if url.path not in routes:
             return self._json(404, {"ok": False})
@@ -377,6 +453,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/history/delete": self.owner.history_delete,
             "/api/history/clear": self.owner.history_clear,
         }
+        if url.path.startswith("/api/bank/"):
+            return self._json(*self.owner.bank_action(url.path.removeprefix("/api/bank/"), body))
         if url.path not in routes:
             return self._json(404, {"ok": False})
         self._json(*routes[url.path](body))
