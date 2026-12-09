@@ -17,6 +17,9 @@ const answer = {
   text: "",
   stableUpto: 0, // текст до этого места уже нарисован в #stable и больше не меняется
   tailSource: null,
+  stableChars: 0, // сколько символов (textContent) уже в #stable
+  renderedChars: 0,
+  fades: [],
   strings: {},
   meta: "",
   opened: performance.now(),
@@ -104,21 +107,80 @@ function stableBoundary(text, from) {
   return boundary;
 }
 
+// ---------- плавное появление новых слов ----------
+// Новый текст проявляется (opacity 0 → 1). Последний абзац перерисовывается целиком, поэтому помним,
+// какие символы когда появились, и при каждой перерисовке продолжаем их анимацию с того же места.
+
+const FADE_MS = 340;
+
+function noteNewText(previous, total) {
+  if (total > previous) answer.fades.push({ from: previous, to: total, at: performance.now() });
+}
+
+function applyFades(root, base) {
+  const now = performance.now();
+  answer.fades = answer.fades.filter((f) => now - f.at < FADE_MS);
+  if (!answer.fades.length) return;
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(), offset = base; node; node = walker.nextNode()) {
+    nodes.push([node, offset]);
+    offset += node.data.length;
+  }
+  for (const [node, start] of nodes) {
+    const end = start + node.data.length;
+    const fades = answer.fades.filter((f) => f.from < end && f.to > start);
+    if (!fades.length) continue;
+    const formula = node.parentElement && node.parentElement.closest(".katex-display, .katex");
+    if (formula) { // формулу проявляем целиком, внутрь вёрстки KaTeX не вмешиваемся
+      if (!formula.classList.contains("fade")) fadeElement(formula, fades[0].at, now);
+      continue;
+    }
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const f of fades) {
+      const a = Math.max(f.from, start) - start;
+      const b = Math.min(f.to, end) - start;
+      if (a > cursor) fragment.appendChild(document.createTextNode(node.data.slice(cursor, a)));
+      const span = document.createElement("span");
+      span.textContent = node.data.slice(Math.max(a, cursor), b);
+      fadeElement(span, f.at, now);
+      fragment.appendChild(span);
+      cursor = Math.max(cursor, b);
+    }
+    if (cursor < node.data.length) fragment.appendChild(document.createTextNode(node.data.slice(cursor)));
+    node.replaceWith(fragment);
+  }
+}
+
+function fadeElement(element, at, now) {
+  element.classList.add("fade");
+  element.style.animationDelay = `${-(now - at)}ms`;
+}
+
 function render() {
   answer.frame = 0;
+  const before = answer.renderedChars;
   const boundary = stableBoundary(answer.text, answer.stableUpto);
+  let block = null;
+  const stableBase = answer.stableChars;
   if (boundary > answer.stableUpto) {
-    const block = document.createElement("div");
-    block.className = "block fresh";
+    block = document.createElement("div");
+    block.className = "block";
     block.innerHTML = renderMarkdown(answer.text.slice(answer.stableUpto, boundary));
     els.stable.appendChild(block);
     answer.stableUpto = boundary;
+    answer.stableChars += block.textContent.length;
   }
   const tail = answer.text.slice(answer.stableUpto);
-  if (tail !== answer.tailSource) {
+  if (tail !== answer.tailSource || block) {
     answer.tailSource = tail;
     els.tail.innerHTML = tail.trim() ? renderMarkdown(tail) : "";
   }
+  answer.renderedChars = answer.stableChars + els.tail.textContent.length;
+  noteNewText(before, answer.renderedChars);
+  if (block) applyFades(block, stableBase);
+  applyFades(els.tail, answer.stableChars);
 }
 
 function scheduleRender() {
@@ -128,7 +190,7 @@ function scheduleRender() {
 // ---------- строка со временем ----------
 
 function updateMeta() {
-  const parts = [answer.meta];
+  const parts = [];
   const elapsed = (performance.now() - answer.opened) / 1000;
   const s = answer.strings;
   if (answer.stopped) parts.push(s.stopped);
@@ -140,7 +202,15 @@ function updateMeta() {
   } else {
     parts.push(format(s.timing_first, { first: answer.first.toFixed(1) }));
   }
-  els.meta.textContent = parts.filter(Boolean).join(" · ");
+  // Всё тегами: время и расход — нейтральные, пресет и модель — цветные
+  const [time, ...names] = answer.meta;
+  const tag = (text, kind) => Object.assign(document.createElement("span"), { className: `tag ${kind}`, textContent: text });
+  const usage = parts.flatMap((part) => String(part).split(" · ")).filter(Boolean);
+  els.meta.replaceChildren(
+    ...(time ? [tag(time, "plain")] : []),
+    ...names.filter(Boolean).map((name) => tag(name, "accent")),
+    ...usage.map((part, index) => tag(part, index === 0 && !answer.done && !answer.stopped ? "live" : "plain")),
+  );
 }
 
 // ---------- команды от программы ----------
@@ -148,7 +218,11 @@ function updateMeta() {
 function open(message) {
   if (message.sentAt) answer.opened -= Math.max(0, Date.now() - message.sentAt); // секундомер — с момента вопроса
   answer.strings = message.strings || {};
-  answer.meta = message.meta || "";
+  answer.meta = Array.isArray(message.meta) ? message.meta : [message.meta || ""];
+  if (message.layoutWidth) { // пока окно раскрывается, текст сразу свёрстан по итоговой ширине
+    document.body.style.minWidth = `${message.layoutWidth}px`;
+    document.documentElement.classList.add("opening");
+  }
   els.question.textContent = message.question || "";
   document.title = "Smart Overlay — " + (message.question || "").slice(0, 60);
   const s = answer.strings;
@@ -156,7 +230,8 @@ function open(message) {
   els.copy.title = s.copy || "";
   els.close.title = s.close || "";
   if (message.reask) {
-    els.reask.textContent = "↻ " + message.reask;
+    els.reask.innerHTML = window.ICONS.reask;
+    els.reask.append(message.reask);
     els.reask.title = s.reask || "";
     answer.canReask = true;
   }
@@ -212,6 +287,10 @@ function applyZoom() {
 window.overlay.onMessage((message) => {
   switch (message.type) {
     case "open": open(message); break;
+    case "settled":
+      document.body.style.minWidth = "";
+      document.documentElement.classList.remove("opening");
+      break;
     case "append": append(message.text); break;
     case "finish": finish(message.usage); break;
     case "fail": fail(message.error); break;
@@ -246,25 +325,25 @@ function selectedText() {
 function copyAnswer() {
   const text = selectedText() || answer.text;
   if (!text) return;
-  window.overlay.action("copy", text);
+  window.overlay.send("answer-action", "copy", text);
   els.copy.classList.add("done");
   setTimeout(() => els.copy.classList.remove("done"), 1200);
 }
 
 // ---------- кнопки и мышь ----------
 
-els.close.addEventListener("click", () => window.overlay.action("close"));
+els.close.addEventListener("click", () => window.overlay.send("answer-action", "close"));
 els.copy.addEventListener("click", copyAnswer);
 els.stop.addEventListener("click", () => {
   answer.stopped = true;
   finish("");
-  window.overlay.action("stop");
+  window.overlay.send("answer-action", "stop");
 });
-els.reask.addEventListener("click", () => window.overlay.action("reask"));
+els.reask.addEventListener("click", () => window.overlay.send("answer-action", "reask"));
 
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  window.overlay.action("menu", { copyLabel: answer.strings.copy_menu, selectAllLabel: answer.strings.select_all });
+  window.overlay.send("answer-action", "menu", { copyLabel: answer.strings.copy_menu, selectAllLabel: answer.strings.select_all });
 });
 
 // Ctrl + колёсико — размер текста ответа
@@ -279,6 +358,9 @@ window.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 // Высота окна следует за содержимым (до предела, который задаёт программа)
+// (без пустого места над тегами, которое появляется, когда окно выше ответа)
+const spacer = $("spacer");
 new ResizeObserver(() => {
-  window.overlay.contentHeight(document.body.getBoundingClientRect().height);
+  const height = document.body.getBoundingClientRect().height - spacer.getBoundingClientRect().height;
+  window.overlay.send("content-height", height);
 }).observe(document.body);

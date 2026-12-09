@@ -8,7 +8,7 @@ from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtGui import QActionGroup, QIcon
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 
 from . import app_windows, context_files, electron_ui
 from .config import INSTANCE_PATH, PROVIDERS, ConfigStore, restart_needed
@@ -29,6 +29,7 @@ ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
 HOTKEYS_RESUME_MS = 20_000  # если окно настроек закрыли во время записи сочетания
 HISTORY_PRUNE_MS = 3_600_000  # раз в час удаляем записи старше срока хранения
 CASCADE_STEP, CASCADE_LIMIT = 28, 8  # открытые окна ответов ставятся лесенкой
+ELECTRON_RESTARTS = 3  # сколько раз перезапускать упавший Electron, прежде чем сдаться
 
 
 class Controller(QObject):
@@ -46,7 +47,22 @@ class Controller(QObject):
         self.runtime = {"listening": True, "overlay_visible": True, "move_mode": False}
 
         self.events = Events()
-        self.overlay = StatusOverlay(cfg["overlay"])
+        # открытые окна ответов, в порядке открытия: на Qt или на Electron (см. electron_ui)
+        self.answers: dict[int, AnswerWindow | electron_ui.ElectronAnswer] = {}
+        self._electron: electron_ui.ElectronHost | None = None
+        # Окна на Electron, если он выбран и запустился; иначе — прежние окна на Qt
+        self._ui_electron = self._answers_engine(cfg) == "electron" and self._electron_host() is not None
+        if self._ui_electron:
+            self.overlay = electron_ui.ElectronStatus(self._electron, cfg["overlay"], self._toolbar_strings())
+            self.overlay.ask_clicked.connect(lambda: self.pipeline.ask_now())
+            self.overlay.chat_clicked.connect(self.open_chat)
+            self._electron.event.connect(self._on_electron_event)
+            self.overlay.glass_clicked.connect(lambda: self.glass.toggle())
+            self.overlay.history_clicked.connect(lambda: self.server.open_window("/history"))
+            self.overlay.provider_clicked.connect(self.switch_provider)
+            self.overlay.preset_clicked.connect(self._next_preset)
+        else:
+            self.overlay = StatusOverlay(cfg["overlay"])
         self.overlay.set_preset(cfg["presets"]["active"])
         self.overlay.set_provider(PROVIDER_NAMES[provider(cfg)])
         self.overlay.set_context(cfg["files"]["enabled"])
@@ -55,11 +71,6 @@ class Controller(QObject):
         self.overlay.settings_clicked.connect(lambda: self.server.open_window())
         self.overlay.moved.connect(self._on_overlay_moved)
         self.overlay.resized.connect(self._on_overlay_resized)
-        # открытые окна ответов, в порядке открытия: на Qt или на Electron (см. electron_ui)
-        self.answers: dict[int, AnswerWindow | electron_ui.ElectronAnswer] = {}
-        self._electron: electron_ui.ElectronHost | None = None
-        if self._answers_engine(cfg) == "electron":
-            self._electron_host()  # запускаем заранее: первое окно ответа откроется сразу
         self.events.status.connect(self._on_status)
         self.events.transcript.connect(self.overlay.set_transcript)
         self.events.question.connect(self._open_answer)
@@ -93,6 +104,8 @@ class Controller(QObject):
             set_hotkeys_enabled=self.hotkeys_enabled.emit,
             usage=self.usage,
         )
+        if self._ui_electron:
+            self.server.window_opener = self._open_page_window
         self.server.start()
         INSTANCE_PATH.write_text(
             json.dumps({"pid": os.getpid(), "port": self.server.port, "token": self.server.token}), encoding="utf-8"
@@ -105,15 +118,25 @@ class Controller(QObject):
         self._restart_hotkeys()
 
         # Письмо на стекле: ответы точками прямо на экране (glass.py, glass_overlay.py)
-        self.glass = GlassController(self.store.get, self.usage)
+        glass_window = None
+        if self._ui_electron:
+            glass_window = electron_ui.ElectronGlass(
+                self._electron, msg("glass.scanning"), os.environ.get("SMART_OVERLAY_GLASS_CAPTURABLE") == "1")
+        self.glass = GlassController(self.store.get, self.usage, overlay=glass_window)
         self.glass.changed.connect(lambda: self._tray_rebuild.start())
+        self.glass.changed.connect(self._update_toolbar_glass)
+        self._update_toolbar_glass()
         self.events.hotkey.connect(self._on_glass_hotkey)
         app.aboutToQuit.connect(self.glass.shutdown)
 
-        self._tray = QSystemTrayIcon(QIcon(str(ICON_PATH)), self)
-        self._tray.activated.connect(
-            lambda reason: reason == QSystemTrayIcon.ActivationReason.DoubleClick and self.server.open_window()
-        )
+        if self._ui_electron:
+            self._tray = electron_ui.ElectronTray(self._electron, ICON_PATH.with_suffix(".ico"))
+            self._tray.double_clicked.connect(lambda: self.server.open_window())
+        else:
+            self._tray = QSystemTrayIcon(QIcon(str(ICON_PATH)), self)
+            self._tray.activated.connect(
+                lambda reason: reason == QSystemTrayIcon.ActivationReason.DoubleClick and self.server.open_window()
+            )
         self._menu: QMenu | None = None
         self._tray_rebuild = QTimer(self, singleShot=True, interval=0)
         self._tray_rebuild.timeout.connect(self._build_tray_menu)
@@ -156,12 +179,16 @@ class Controller(QObject):
             self.overlay.set_preset(new["presets"]["active"])
         if old["ai"] != new["ai"]:
             self.overlay.set_provider(PROVIDER_NAMES[provider(new)])
+        if old["glass"] != new["glass"]:
+            self._update_toolbar_glass()
         if old["files"]["enabled"] != new["files"]["enabled"]:
             self.overlay.set_context(new["files"]["enabled"])
         if old["hotkeys"] != new["hotkeys"]:
             self._restart_hotkeys()
             self._update_move_hint()
         if old["language"]["interface"] != new["language"]["interface"]:
+            if isinstance(self.overlay, electron_ui.ElectronStatus):
+                self.overlay.set_strings(self._toolbar_strings())
             self._update_move_hint()
             self.pipeline.refresh_status()
         elif old["detector"]["auto_answer"] != new["detector"]["auto_answer"] or any(
@@ -199,7 +226,7 @@ class Controller(QObject):
             strings = {key: msg("answer." + key, seconds="{seconds}", first="{first}", total="{total}")
                        for key in electron_ui.STRING_KEYS}
             strings["reask"] = msg("answer.reask", name=reask[1]) if reask else ""
-            meta = " · ".join(filter(None, [datetime.now().strftime("%H:%M:%S"), cfg["presets"]["active"], model]))
+            meta = [datetime.now().strftime("%H:%M:%S"), cfg["presets"]["active"], model]  # в окне — тегами
             window = host.open_answer(answer_id, question=question, meta=meta, other=reask, strings=strings,
                                       style=electron_ui.style_of(cfg["overlay"]),
                                       max_ratio=cfg["answers"]["max_height_ratio"])
@@ -239,9 +266,64 @@ class Controller(QObject):
 
     @Slot()
     def _on_electron_died(self) -> None:
-        log.warning("Electron завершился — открытые в нём окна ответов закрыты, новые откроются заново")
+        log.warning("Electron завершился — открытые в нём окна ответов закрыты, запускаю его заново")
         for window in [w for w in self.answers.values() if isinstance(w, electron_ui.ElectronAnswer)]:
             window.close()
+        self._electron_restarts = getattr(self, "_electron_restarts", 0) + 1
+        if self._ui_electron and self._electron_restarts <= ELECTRON_RESTARTS:
+            QTimer.singleShot(1000, self._restart_electron)
+
+    def _restart_electron(self) -> None:
+        if self._electron is not None and self._electron.start():
+            self.overlay.resend()
+            self._tray.resend()
+            if not self.runtime["overlay_visible"]:
+                self.overlay.setVisible(False)
+
+    def open_chat(self) -> None:
+        """Окно «спросить текстом»: вопрос, который программа не расслышала, или номер из банка ответов."""
+        host = self._electron
+        if self._ui_electron and host is not None and host.alive:
+            host.allow_foreground()
+            strings = {key: msg(f"chat.{key}") for key in
+                       ("title", "placeholder", "placeholder_bank", "hint", "hint_plain", "bank", "nothing", "send")}
+            strings["close"] = msg("answer.close")
+            style = self.store.get()["overlay"]
+            host.send({"type": "chat", "action": "open", "questions": self.pipeline.bank_questions(),
+                       "strings": strings, "fontSize": style["font_size"], "style": electron_ui.style_of(style)})
+            return
+        text, ok = QInputDialog.getText(None, msg("chat.title"), msg("chat.placeholder_bank"))
+        if ok and text.strip():
+            self.pipeline.ask_text(text)
+
+    @Slot(dict)
+    def _on_electron_event(self, message: dict) -> None:
+        if message.get("type") == "chat_ask" and isinstance(message.get("text"), str):
+            self.pipeline.ask_text(message["text"])
+
+    def _open_page_window(self, page: str, url: str) -> bool:
+        """Настройки и история — в окне программы на Electron (вызывается и из потока веб-сервера)."""
+        host = self._electron
+        if host is None or not host.alive:
+            return False
+        host.send({"type": "page", "page": page, "url": url, "icon": str(ICON_PATH.with_suffix(".ico")),
+                   "strings": {key: msg(f"page.{key}") for key in ("unsaved", "unsaved_detail", "leave", "stay")}})
+        return True
+
+    @staticmethod
+    def _toolbar_strings() -> dict:
+        return {
+            "pause": msg("overlay.pause"), "resume": msg("overlay.resume"), "ask": msg("tray.ask"),
+            "glass": msg("tray.glass"), "glass_off": msg("toolbar.glass_off"),
+            "context_on": msg("overlay.context_on"), "context_off": msg("overlay.context_off"),
+            "chat": msg("tray.chat").rstrip("…"), "transcript": msg("toolbar.transcript"), "transcript_empty": msg("toolbar.transcript_empty"),
+            "history": msg("toolbar.history"), "settings": msg("overlay.settings"),
+            "provider": msg("toolbar.provider"), "preset": msg("toolbar.preset"),
+        }
+
+    def _update_toolbar_glass(self) -> None:
+        if isinstance(self.overlay, electron_ui.ElectronStatus):
+            self.overlay.set_glass(self.store.get()["glass"]["enabled"], self.glass.active, self.glass.busy)
 
     def _with_answer(self, answer_id: int, method: str, *args) -> None:
         window = self.answers.get(answer_id)
@@ -386,6 +468,7 @@ class Controller(QObject):
                         lambda on: self._set_setting("overlay", "click_through", on))
         self._add_check(menu, "tray.move", self.runtime["move_mode"], self.set_move_mode)
         menu.addAction(msg("tray.ask"), lambda: self.pipeline.ask_now())
+        menu.addAction(msg("tray.chat"), self.open_chat)
         self._add_glass_menu(menu, cfg)
         if self.answers:
             menu.addAction(msg("tray.close_answers", n=len(self.answers)), self.close_all_answers)
@@ -406,6 +489,7 @@ class Controller(QObject):
         actions = {
             "toggle": lambda: self.set_overlay_visible(not self.runtime["overlay_visible"]),
             "ask": self.pipeline.ask_now,
+            "chat": self.open_chat,
             "clear": self.close_latest_answer,
             "pause": lambda: self.set_listening(not self.runtime["listening"]),
             "move": lambda: self.set_move_mode(not self.runtime["move_mode"]),

@@ -124,6 +124,8 @@ class SettingsServer:
         self._set_hotkeys_enabled = set_hotkeys_enabled
         self.token = secrets.token_urlsafe(18)
         self._opening: dict[str, float] = {}  # страница → до какого момента её окно считается открывающимся
+        # Открыть страницу в окне программы (Electron): (страница, адрес) → получилось ли. Иначе — Edge.
+        self.window_opener: Callable[[str, str], bool] | None = None
         self._open_lock = threading.Lock()
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._httpd.daemon_threads = True
@@ -143,6 +145,8 @@ class SettingsServer:
 
     def open_window(self, page: str = "/") -> None:
         """Открывает окно настроек или истории. Если оно уже открыто — разворачивает и поднимает его."""
+        if self.window_opener is not None and self.window_opener(page, self.url(page)):
+            return
         titles = app_windows.HISTORY_TITLES if page == "/history" else app_windows.SETTINGS_TITLES
         with self._open_lock:
             if existing := app_windows.find(titles):

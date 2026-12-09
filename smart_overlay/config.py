@@ -509,16 +509,22 @@ SCHEMA: tuple[Section, ...] = (
                 "Side effect: they are also invisible in screen recordings and screen sharing.")),
     )),
     Section("answers", T("Окна ответов", "Вікна відповідей", "Answer windows"), (
-        Field("engine", "qt", T("Вид окон ответов", "Вигляд вікон відповідей", "Answer window style"),
-              T("Новые окна на Electron — проба: плавный вывод текста, формулы и таблицы как в браузере. "
-                "Нужна папка electron с установленным Electron; без неё окна остаются обычными.",
-                "Нові вікна на Electron — проба: плавне виведення тексту, формули й таблиці як у браузері. "
-                "Потрібна тека electron зі встановленим Electron; без неї вікна лишаються звичайними.",
-                "New Electron windows (preview): smooth text, browser-quality formulas and tables. "
-                "Needs the electron folder with Electron installed; otherwise the usual windows are used."),
+        Field("engine", "electron", T("Вид программы", "Вигляд програми", "App look"),
+              T("Новый вид (Electron): панель инструментов, окна ответов с плавным текстом, формулами и таблицами, "
+                "настройки и история в окне программы, окно «спросить текстом». Нужна папка electron с установленным "
+                "Electron (ставит install.bat); без неё — простой вид. Окна ответов меняются сразу, панель и трей — "
+                "после перезапуска программы.",
+                "Новий вигляд (Electron): панель інструментів, вікна відповідей із плавним текстом, формулами й "
+                "таблицями, налаштування та історія у вікні програми, вікно «запитати текстом». Потрібна тека electron "
+                "зі встановленим Electron (ставить install.bat); без неї — простий вигляд. Вікна відповідей "
+                "змінюються одразу, панель і трей — після перезапуску програми.",
+                "New look (Electron): toolbar, answer windows with smooth text, formulas and tables, settings and "
+                "history in the app's own window, the «ask in writing» window. Needs the electron folder with Electron "
+                "installed (install.bat does it); otherwise the simple look is used. Answer windows switch at once, "
+                "the toolbar and tray after a restart."),
               kind="select", options=(
-                  ("qt", T("Обычные", "Звичайні", "Classic")),
-                  ("electron", T("Новые (Electron, проба)", "Нові (Electron, проба)", "New (Electron, preview)")),
+                  ("electron", T("Новый (Electron)", "Новий (Electron)", "New (Electron)")),
+                  ("qt", T("Простой", "Простий", "Simple")),
               )),
         Field("position", "below", T("Где открывать новое окно", "Де відкривати нове вікно", "Where new windows open"),
               T("Окна открываются лесенкой, если открыто несколько. Если перетащить окно ответа мышью, новые будут "
@@ -584,6 +590,8 @@ SCHEMA: tuple[Section, ...] = (
         _hotkey("ask", "ctrl+alt+a", T("Спросить вручную (скриншот + последние реплики)",
                                        "Запитати вручну (скриншот + останні репліки)",
                                        "Ask manually (screenshot + recent speech)")),
+        _hotkey("chat", "ctrl+alt+t", T("Спросить текстом (окно для вопроса)", "Запитати текстом (вікно для питання)",
+                                        "Ask in writing (question window)")),
         _hotkey("clear", "ctrl+alt+x", T("Закрыть последнее окно ответа", "Закрити останнє вікно відповіді",
                                          "Close the latest answer window")),
         _hotkey("pause", "ctrl+alt+p", T("Пауза / продолжить", "Пауза / продовжити", "Pause / resume")),

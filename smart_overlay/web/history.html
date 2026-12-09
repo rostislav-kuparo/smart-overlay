@@ -5,44 +5,67 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Smart Overlay</title>
 <link rel="icon" href="/icon.png">
+<script>
+  // Окно Electron без рамки: верхняя панель становится заголовком окна (как в настройках)
+  (() => {
+    const frame = new URLSearchParams(location.search).get("frame");
+    const wco = navigator.windowControlsOverlay;
+    const apply = () => document.documentElement.classList.toggle("titlebar", frame === "electron" || Boolean(wco && wco.visible));
+    apply();
+    if (wco) wco.addEventListener("geometrychange", apply);
+  })();
+</script>
 <style>
+  /* Палитра окон ответов: тёмная, акцент — лавандовый */
   :root {
-    color-scheme: light dark;
-    --bg: #f4f4f7; --panel: #ffffff; --text: #1c1c21; --muted: #6b6b76; --border: #e2e2e8;
-    --input: #ffffff; --hover: #efeff4; --accent: #6750f0; --accent-text: #ffffff; --code: #f0eff6;
-    --ok: #208a57; --warn: #b26b00; --danger: #d93a3f; --info: #2f6fd6;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #141417; --panel: #1d1d22; --text: #ececf1; --muted: #9a9aa6; --border: #2d2d35;
-      --input: #25252c; --hover: #2a2a32; --accent: #8b7bff; --accent-text: #120e2b; --code: #26252f;
-      --ok: #4cc38a; --warn: #f5b13d; --danger: #ff6b6f; --info: #6ea8ff;
-    }
+    color-scheme: dark;
+    --bg: #121216; --panel: #1a1a20; --text: #ececf1; --muted: #a1a1aa; --border: rgba(255, 255, 255, .08);
+    --input: #141419; --hover: #202027; --accent: #8b7bff; --accent-text: #ffffff; --code: #23232b;
+    --ok: #86efac; --warn: #fcd34d; --danger: #f87171; --info: #b9adff; --fast: 140ms;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+         font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 2px solid #b9adff; outline-offset: 2px; }
   header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 12px 20px;
-           background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(12px);
+           background: rgba(18, 18, 22, .86); backdrop-filter: blur(14px);
            border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  header img { width: 28px; height: 28px; }
-  header h1 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; }
+  header img { width: 24px; height: 24px; }
+  header h1 { margin: 0; font-size: 14.5px; font-weight: 600; white-space: nowrap; }
   .status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 380px; padding: 3px 11px;
             border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12.5px; }
   .status span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .spacer { flex: 1; }
+  html.titlebar body { padding-top: env(titlebar-area-height, 40px); }
+  html.titlebar body::before { content: ""; position: fixed; z-index: 4; top: 0; left: 0; right: 0;
+                               height: env(titlebar-area-height, 40px); border-bottom: 1px solid var(--border);
+                               background: var(--bg); }
+  html.titlebar header { position: fixed; top: env(titlebar-area-y, 0); left: env(titlebar-area-x, 0);
+                         width: min(env(titlebar-area-width, calc(100% - 140px)), 100%); height: env(titlebar-area-height, 40px);
+                         flex-wrap: nowrap; gap: 8px; padding: 0 8px 0 12px; border-bottom: none; background: transparent;
+                         backdrop-filter: none; -webkit-app-region: drag; app-region: drag; user-select: none; }
+  html.titlebar header :is(a, button, input, select) { -webkit-app-region: no-drag; app-region: no-drag; }
+  html.titlebar header img { width: 18px; height: 18px; }
+  html.titlebar header h1 { color: var(--muted); font-size: 12.5px; font-weight: 500; }
+  a.button.icon-only { display: inline-grid; place-items: center; width: 32px; height: 30px; padding: 0; color: var(--muted); }
+  a.button.icon-only:hover { color: var(--text); }
+  a.button.icon-only svg { width: 16px; height: 16px; }
+  html.titlebar header a.button.icon-only { width: 30px; height: 28px; }
+  .tab-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding-bottom: 6px; }
+  @media (max-width: 760px) { .tab-actions .status { display: none; } }
   button, a.button { font: inherit; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
-           background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none; }
-  button:hover, a.button:hover { background: var(--hover); }
+           background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none;
+           transition: background var(--fast), border-color var(--fast), color var(--fast); }
+  button:hover, a.button:hover { background: var(--hover); border-color: rgba(255, 255, 255, .15); }
   button.danger { color: var(--danger); }
   button.small, a.small { padding: 3px 10px; font-size: 12.5px; }
   .wrap { max-width: 980px; margin: 0 auto; padding: 16px 20px 40px; }
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
-  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+  .tabs { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+  .tabs > button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none;
                  padding: 8px 14px; color: var(--muted); }
-  .tabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .tabs > button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
   .toolbar input[type=search] { flex: 1 1 240px; }
   input[type=search], select { min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
@@ -92,8 +115,8 @@
   .hint, .empty { color: var(--muted); }
   .empty { padding: 40px 0; text-align: center; }
   .more { display: block; margin: 14px auto; }
-  .toast { position: fixed; left: 50%; bottom: 22px; padding: 10px 16px; border-radius: 10px; background: var(--text);
-           color: var(--bg); font-weight: 500; opacity: 0; pointer-events: none; transform: translate(-50%, 16px); transition: .2s; }
+  .toast { position: fixed; left: 50%; bottom: 22px; padding: 10px 16px; border: 1px solid rgba(255, 255, 255, .15);
+           border-radius: 10px; background: #24242c; color: var(--text); box-shadow: 0 12px 32px rgba(0, 0, 0, .5); font-weight: 500; opacity: 0; pointer-events: none; transform: translate(-50%, 16px); transition: .2s; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   @media (max-width: 640px) {
     header { padding: 10px 16px; }
@@ -106,18 +129,21 @@
 <body>
 <header>
   <img src="/icon.png" alt="">
-  <h1 id="title">Smart Overlay</h1>
-  <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">…</span></span>
+  <h1 id="title"></h1>
   <span class="spacer"></span>
-  <a class="button small" id="export-md" download></a>
-  <a class="button small" id="export-json" download>JSON</a>
-  <button class="small danger" id="clear"></button>
-  <a class="button small" id="settings-link"></a>
+  <a class="button icon-only" id="settings-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg></a>
 </header>
 <div class="wrap">
   <div class="tabs">
     <button id="tab-events" class="active"></button>
     <button id="tab-transcript"></button>
+    <span class="spacer"></span>
+    <div class="tab-actions">
+      <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">…</span></span>
+      <a class="button small" id="export-md" download></a>
+      <a class="button small" id="export-json" download>JSON</a>
+      <button class="small danger" id="clear"></button>
+    </div>
   </div>
   <div id="notice"></div>
   <div id="view-events">
@@ -141,6 +167,7 @@
 
 <script>
 const token = new URLSearchParams(location.search).get("t") || "";
+const frame = new URLSearchParams(location.search).get("frame") || "";
 const STATUS_COLORS = { ok: "var(--ok)", busy: "var(--warn)", idle: "var(--muted)", error: "var(--danger)" };
 const FILTERS = ["", "answered", "rejected", "errors", "manual"];
 const FILTER_TEXT = { "": "filter_all", answered: "filter_answered", rejected: "filter_rejected", errors: "filter_errors", manual: "filter_manual" };
@@ -248,8 +275,9 @@ function applyMeta(reply) {
   document.getElementById("clear").textContent = M.clear;
   document.getElementById("transcript-hint").textContent = M.transcript_hint;
   const settings = document.getElementById("settings-link");
-  settings.textContent = M.settings;
-  settings.href = withToken("/");
+  settings.title = M.settings;
+  settings.setAttribute("aria-label", M.settings);
+  settings.href = withToken("/") + (frame ? "&frame=" + encodeURIComponent(frame) : "");
   const md = document.getElementById("export-md");
   md.textContent = `${M.export} · Markdown`;
   md.href = withToken("/api/history/export?format=md");

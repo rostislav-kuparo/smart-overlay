@@ -1,8 +1,11 @@
 // Мост между страницей окна и главным процессом: страница не получает доступа к Node.
 const { contextBridge, ipcRenderer } = require("electron");
 
+const CHANNELS = new Set(["answer-action", "status-action", "content-height", "status-height", "chat-action", "chat-height"]);
+
 contextBridge.exposeInMainWorld("overlay", {
-  onMessage: (handler) => ipcRenderer.on("answer", (_event, message) => handler(message)),
-  contentHeight: (height) => ipcRenderer.send("content-height", height),
-  action: (name, payload) => ipcRenderer.send("action", name, payload),
+  onMessage: (handler) => ipcRenderer.on("ui", (_event, message) => handler(message)),
+  send: (channel, ...args) => {
+    if (CHANNELS.has(channel)) ipcRenderer.send(channel, ...args);
+  },
 });

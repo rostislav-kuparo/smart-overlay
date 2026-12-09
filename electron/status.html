@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Smart Overlay</title>
+<link rel="stylesheet" href="status.css">
+</head>
+<body>
+<div id="root">
+  <div id="bar">
+    <div id="state">
+      <span id="dot"></span>
+      <span id="status-text"></span>
+    </div>
+    <button id="provider" class="tag" data-action="provider"></button>
+    <button id="preset" class="tag" data-action="preset"></button>
+    <span class="divider"></span>
+    <div id="tools">
+      <button class="tool" id="listen" data-action="pause"><span class="when-on" data-icon="pause"></span><span class="when-off" data-icon="play"></span></button>
+      <button class="tool" id="ask" data-action="ask" data-icon="sparkle"></button>
+      <button class="tool" id="chat" data-action="chat" data-icon="chat"></button>
+      <button class="tool" id="glass" data-action="glass" data-icon="glass"></button>
+      <button class="tool" id="context" data-action="context" data-icon="book"></button>
+      <button class="tool" id="transcript-toggle" data-action="transcript" data-icon="lines"></button>
+      <button class="tool" id="history" data-action="history" data-icon="history"></button>
+      <button class="tool" id="settings" data-action="settings" data-icon="sliders"></button>
+    </div>
+  </div>
+  <div id="hint" hidden></div>
+  <div id="drawer" hidden>
+    <div id="phrases"></div>
+    <div id="empty"></div>
+  </div>
+</div>
+<script src="icons.js"></script>
+<script src="status.js"></script>
+</body>
+</html>

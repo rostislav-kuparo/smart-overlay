@@ -25,13 +25,18 @@ html, body {
 }
 
 body {
-  padding: 0 16px 14px;
+  /* теги — внизу окна, даже если окно растянули выше ответа: пустое место забирает #spacer */
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  padding: 0 16px;
   overflow-x: hidden;
-  animation: appear 140ms ease-out;
+  animation: appear 260ms 70ms ease-out both; /* окно раскрывается из точки, содержимое проявляется следом */
 }
+html.opening, html.opening body { overflow: hidden; }
 
 @keyframes appear {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -80,24 +85,49 @@ button {
 button:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 button:active { transform: scale(0.94); }
 button.icon { width: 26px; padding: 0; display: grid; place-items: center; }
-button.pill { padding: 0 9px; white-space: nowrap; }
+button.pill { padding: 0 9px 0 6px; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
 #close:hover { background: rgba(248, 113, 113, 0.28); }
 #stop:hover { background: rgba(250, 204, 21, 0.28); }
 
-button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-#stop svg rect { fill: currentColor; stroke: none; }
+svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+svg.filled { fill: currentColor; stroke: none; }
+button.pill svg { width: 13px; height: 13px; }
+#copy span { display: grid; place-items: center; }
 #copy .check { display: none; color: #4ade80; }
 #copy.done .copy { display: none; }
-#copy.done .check { display: block; }
+#copy.done .check { display: grid; }
+
+#spacer { flex: 1 0 0; }
 
 #meta {
+  position: sticky; /* длинный ответ прокручивается, теги остаются видны внизу */
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 10px;
+  padding: 8px 0 11px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
   color: var(--muted);
   font-size: calc(var(--fs) - 2pt);
-  margin-bottom: 8px;
   -webkit-app-region: drag;
   user-select: none;
   font-variant-numeric: tabular-nums;
 }
+
+.tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tag.plain { background: rgba(255, 255, 255, 0.07); color: #b4b4be; }
+.tag.accent { background: rgba(185, 173, 255, 0.14); color: #cfc7ff; }
+.tag.live { background: rgba(250, 204, 21, 0.13); color: #fde68a; }
 
 #error {
   color: var(--error);
@@ -124,8 +154,9 @@ body.has-text #skeleton, body.done #skeleton { display: none; }
 #answer { overflow-wrap: break-word; }
 #answer ::selection { background: rgba(139, 123, 255, 0.5); color: #fff; }
 
-.block.fresh { animation: fresh 180ms ease-out; }
-@keyframes fresh { from { opacity: 0.25; } to { opacity: 1; } }
+/* новые слова проявляются; задержка с минусом продолжает анимацию после перерисовки абзаца */
+.fade { animation: text-in 340ms ease-out both; }
+@keyframes text-in { from { opacity: 0; } to { opacity: 1; } }
 
 #answer p, #answer ul, #answer ol, #answer pre, #answer table, #answer blockquote, #answer .katex-display { margin: 0 0 0.6em; }
 #answer > div > :last-child, #answer > div > :last-child > :last-child { margin-bottom: 0; }

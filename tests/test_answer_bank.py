@@ -425,3 +425,22 @@ def test_no_active_preset_means_no_bank(runner):
     runner._answer("питання 3", kind="manual")
     assert runner.model.calls == 1
     assert pipeline._running == {}
+
+
+def test_typed_bare_number_in_chat_opens_the_bank_answer(runner):
+    calls = []
+    runner._workers.submit = lambda fn, *args, **kwargs: calls.append(1) or fn(*args, **kwargs)  # без потока
+    runner.ask_text(" 3 ")
+    assert calls and runner.model.calls == 0
+    assert runner.signals[1][2] == "Відповідь 3"
+    assert runner.history.events()[0]["kind"] == "manual"
+
+
+def test_bare_number_in_speech_is_not_a_bank_reference(runner):
+    runner._answer(None, kind="manual", context=["3"])
+    assert runner.model.calls == 1
+
+
+def test_chat_lists_ready_bank_questions(runner):
+    assert [q["number"] for q in runner.bank_questions()] == [1, 2, 3, 4, 5]
+    assert runner.ask_text("   ") is None

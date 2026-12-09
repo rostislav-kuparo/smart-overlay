@@ -210,17 +210,23 @@ class GlassController(QObject):
     changed = Signal()  # метки появились или исчезли — например, чтобы обновить галочку в трее
     _esc_pressed = Signal()  # из потока горячих клавиш в GUI-поток
 
-    def __init__(self, get_config, usage_store=None):
+    def __init__(self, get_config, usage_store=None, overlay=None):
+        """overlay — окно меток; по умолчанию на Qt, в окнах на Electron — electron_ui.ElectronGlass."""
         super().__init__()
         self._get_config = get_config
         self._usage = usage_store
-        self._overlay = GlassOverlay()
+        self._overlay = overlay or GlassOverlay()
         self._generation = 0  # чей ответ ещё ждём: убрали или пересканировали — старый ответ выбрасываем
         self._busy = False
         self._esc: HotkeyListener | None = None
         self._finished.connect(self._on_finished)
         self._failed.connect(self._on_failed)
         self._esc_pressed.connect(self.clear)
+
+    @property
+    def busy(self) -> bool:
+        """Идёт сканирование: снимок отправлен модели, ответа ещё нет."""
+        return self._busy
 
     @property
     def active(self) -> bool:

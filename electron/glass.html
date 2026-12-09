@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Smart Overlay — glass</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+  body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
+  .mark { position: absolute; left: 0; top: 0; pointer-events: none; animation: pop 260ms cubic-bezier(.2,.9,.3,1.25) both; }
+  .dot {
+    position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
+    box-shadow: 0 0 0 1.5px var(--outline), 0 0 6px rgba(0, 0, 0, .35);
+    background: var(--fill);
+  }
+  .answer {
+    position: absolute; white-space: nowrap; font-weight: 650; line-height: 1; color: var(--fill);
+    -webkit-text-stroke: var(--stroke) var(--outline); paint-order: stroke fill; transform: translateY(-50%);
+    letter-spacing: 0.01em;
+  }
+  @keyframes pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
+  #status {
+    position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
+    padding: 6px 14px 6px 12px; border-radius: 999px; background: rgba(18, 18, 22, .88);
+    color: #d4d4dc; font: 10pt "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    display: flex; align-items: center; gap: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+    transition: opacity 200ms; animation: drop 220ms ease-out;
+  }
+  #status.hidden { opacity: 0; }
+  #status i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  #status[data-kind="busy"] { color: #facc15; }
+  #status[data-kind="busy"] i { animation: blink 1s ease-in-out infinite; }
+  #status[data-kind="ok"] { color: #4ade80; }
+  #status[data-kind="error"] { color: #f87171; }
+  #status span { color: #e4e4ea; }
+  @keyframes blink { 50% { opacity: .25; } }
+  @keyframes drop { from { opacity: 0; transform: translate(-50%, -6px); } }
+  body.leaving { opacity: 0; transition: opacity 150ms; }
+</style>
+</head>
+<body>
+<div id="marks"></div>
+<div id="status" class="hidden"><i></i><span></span></div>
+<script src="glass_page.js"></script>
+</body>
+</html>

@@ -197,6 +197,13 @@ class Pipeline:
         """Ручной запрос по горячей клавише: последний вопрос из разговора или то, что на экране."""
         self._workers.submit(self._answer, None, kind="manual")
 
+    def ask_text(self, text: str) -> Future | None:
+        """Вопрос, набранный вручную (окно чата). «3» или «вопрос 3» — готовый ответ из банка, если он есть."""
+        text = text.strip()
+        if not text:
+            return None
+        return self._workers.submit(self._answer, text, kind="manual", heard=text, typed=True)
+
     def ask_again(self, event_id: int) -> Future | None:
         """Повторяет вопрос из истории — с тем же контекстом разговора и тем же скриншотом, если он сохранён."""
         event = self._history.event(event_id)
@@ -214,6 +221,15 @@ class Pipeline:
             return None
         return self._workers.submit(self._answer, asked["question"], kind="reask", heard=asked["heard"],
                                     context=asked["lines"], screenshot=asked["screenshot"], grab=False, service=name)
+
+    def bank_questions(self) -> list[dict]:
+        """Вопросы банка активного пресета с готовыми ответами — подсказки в окне чата."""
+        try:
+            bank = answer_bank.active_bank(self._cfg)
+        except Exception:
+            log.exception("Не удалось прочитать банк ответов")
+            return []
+        return [{"number": i.number, "question": i.question} for i in (bank.ready if bank else [])]
 
     def can_reask(self, answer_id: int) -> bool:
         return answer_id in self._asked
@@ -466,11 +482,13 @@ class Pipeline:
         grab: bool = True,
         early: EarlyAnswer | None = None,
         service: str | None = None,
+        typed: bool = False,
     ) -> None:
         lines = context if context is not None else self._recent_lines()
         # Банк ответов: на вопрос из заранее загруженного списка ответ уже готов. Кнопка «другая модель» (service)
         # — это просьба спросить модель, банк тогда не смотрим.
-        if service is None and (hit := self._bank_hit(question or (lines[-1] if lines else ""), heard)) is not None:
+        texts = (question or (lines[-1] if lines else ""), heard)
+        if service is None and (hit := self._bank_hit(*texts, bare_numbers=typed)) is not None:
             if early is not None:
                 early.close()
             self._answer_from_bank(hit, ended_at, kind=kind, heard=heard, lines=lines, check_ms=check_ms,
@@ -553,11 +571,15 @@ class Pipeline:
         if not failed and not still_answering:
             self.refresh_status()
 
-    def _bank_hit(self, *texts: str) -> answer_bank.BankHit | None:
-        """Вопрос из банка ответов активного пресета, о котором говорит первый подходящий из текстов."""
+    def _bank_hit(self, *texts: str, bare_numbers: bool = False) -> answer_bank.BankHit | None:
+        """Вопрос из банка ответов активного пресета, о котором говорит первый подходящий из текстов.
+
+        bare_numbers — для набранного вручную: одно число («3») тоже номер вопроса. В речи так не считаем.
+        """
         try:
             bank = answer_bank.active_bank(self._cfg)
-            return next((hit for text in texts if text and (hit := answer_bank.match(bank, text))), None)
+            return next((hit for text in texts
+                         if text and (hit := answer_bank.match(bank, text, bare_numbers=bare_numbers))), None)
         except Exception:
             log.exception("Ошибка поиска в банке ответов")
             return None

@@ -1,11 +1,10 @@
-"""Окна ответов на Electron (проба).
+"""Окна программы на Electron: панель инструментов, окна ответов, настройки и история, трей, «письмо на стекле».
 
 Python запускает процесс Electron из папки `electron/` рядом с пакетом и управляет его окнами через
-локальное TCP-соединение: строки JSON в обе стороны. Окно ответа на стороне Python — объект ElectronAnswer
-с тем же набором сигналов и методов, что у overlay.AnswerWindow, поэтому app.py работает с обоими одинаково.
-
-Electron запускается заранее и держит наготове скрытое окно, так что новое окно ответа появляется сразу.
-Если Electron не установлен или упал, app.py возвращается к окнам на Qt.
+локальное TCP-соединение: строки JSON в обе стороны. На стороне Python у каждого окна — объект с теми же
+сигналами и методами, что у прежнего окна на Qt (ElectronAnswer ↔ overlay.AnswerWindow,
+ElectronStatus ↔ overlay.StatusOverlay, ElectronGlass ↔ glass_overlay.GlassOverlay), поэтому app.py работает
+с обоими одинаково. Если Electron не установлен или не запустился, остаются окна на Qt.
 """
 
 import json
@@ -17,14 +16,18 @@ import subprocess
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Signal
-from PySide6.QtGui import QGuiApplication
+from datetime import datetime
+
+from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtWidgets import QMenu
 
 log = logging.getLogger(__name__)
 
 ELECTRON_DIR = Path(__file__).resolve().parent.parent / "electron"
 ELECTRON_EXE = ELECTRON_DIR / "node_modules" / "electron" / "dist" / "electron.exe"
 CONNECT_TIMEOUT_S = 20
+ANSWER_MESSAGES = {"closed", "stop", "reask", "moved", "resized"}
 STRING_KEYS = ("waiting", "timing_first", "timing_done", "stopped", "stop", "copy", "copy_menu", "select_all", "close")
 
 
@@ -61,6 +64,7 @@ class ElectronHost(QObject):
     """Процесс Electron и соединение с ним. Сообщения из Electron приходят сигналом в поток GUI."""
 
     received = Signal(dict)
+    event = Signal(dict)  # всё, что не относится к окнам ответов: панель, трей
     died = Signal()
 
     def __init__(self):
@@ -75,6 +79,12 @@ class ElectronHost(QObject):
         self._stopping = False
         self._answers: dict[int, "ElectronAnswer"] = {}
         self.received.connect(self._dispatch)
+
+    def allow_foreground(self) -> None:
+        """Разрешает окну Electron забрать фокус (окно вопроса): право на это есть у того, кто получил горячую клавишу."""
+        if self._process is not None and os.name == "nt":
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(self._process.pid)
 
     @property
     def alive(self) -> bool:
@@ -104,6 +114,7 @@ class ElectronHost(QObject):
             return False
         self._alive = True
         self._stopping = False
+        self._pending.clear()  # команды для прошлого процесса новому не нужны
         threading.Thread(target=self._serve, name="electron", daemon=True).start()
         log.info("Electron запущен (pid %s)", self._process.pid)
         return True
@@ -183,9 +194,12 @@ class ElectronHost(QObject):
         if kind == "ready":
             log.info("Electron готов")
             return
-        window = self._answers.get(message.get("id"))
-        if window is not None:
-            window.handle(message)
+        if kind in ANSWER_MESSAGES:
+            window = self._answers.get(message.get("id"))
+            if window is not None:
+                window.handle(message)
+        else:
+            self.event.emit(message)
 
 
 class ElectronAnswer(QObject):
@@ -264,3 +278,222 @@ class ElectronAnswer(QObject):
             self.moved.emit(*from_physical(message["x"], message["y"]))
         elif kind == "resized":
             self.resized.emit(*from_physical(message["x"], message["y"]), message["width"], message["height"])
+
+
+class ElectronStatus(QObject):
+    """Панель инструментов в Electron — с теми же сигналами и методами, что у overlay.StatusOverlay.
+
+    Состояние целиком уходит в Electron при каждом изменении (не чаще раза за цикл событий Qt).
+    """
+
+    pause_clicked = Signal()
+    context_clicked = Signal()
+    settings_clicked = Signal()
+    ask_clicked = Signal()
+    chat_clicked = Signal()
+    glass_clicked = Signal()
+    history_clicked = Signal()
+    provider_clicked = Signal()
+    preset_clicked = Signal()
+    moved = Signal(int, int)
+    resized = Signal(int, int, int, int)  # для совместимости: панель не растягивается, сигнал не приходит
+
+    ACTIONS = {"pause": "pause_clicked", "context": "context_clicked", "settings": "settings_clicked",
+               "ask": "ask_clicked", "chat": "chat_clicked", "glass": "glass_clicked", "history": "history_clicked",
+               "provider": "provider_clicked", "preset": "preset_clicked"}
+
+    def __init__(self, host: ElectronHost, cfg: dict, strings: dict):
+        super().__init__()
+        self._host = host
+        self._cfg = cfg
+        self._state = {"text": "", "kind": "busy", "provider": "", "preset": "", "listening": True, "context": True,
+                       "glass_enabled": False, "glass_active": False, "glass_busy": False, "move_mode": False,
+                       "hint": "", "strings": strings}
+        self._geometry = QRect(0, 0, 0, 0)
+        self._flush = QTimer(self, singleShot=True, interval=0)
+        self._flush.timeout.connect(self._send)
+        host.event.connect(self._on_event)
+
+    # ---------- как у StatusOverlay ----------
+
+    def apply_config(self, cfg: dict) -> None:
+        self._cfg = cfg
+        self._changed()
+
+    def set_move_mode(self, enabled: bool, hint: str) -> None:
+        self._update(move_mode=enabled, hint=hint)
+
+    def set_listening(self, listening: bool) -> None:
+        self._update(listening=listening)
+
+    def set_context(self, enabled: bool) -> None:
+        self._update(context=enabled)
+
+    def set_status(self, text: str, kind: str) -> None:
+        self._update(text=text, kind=kind)
+
+    def set_provider(self, name: str) -> None:
+        self._update(provider=name)
+
+    def set_preset(self, name: str) -> None:
+        self._update(preset=name)
+
+    def set_glass(self, enabled: bool, active: bool, busy: bool) -> None:
+        self._update(glass_enabled=enabled, glass_active=active, glass_busy=busy)
+
+    def set_strings(self, strings: dict) -> None:
+        self._update(strings=strings)
+
+    def set_transcript(self, text: str) -> None:
+        self._host.send({"type": "transcript", "text": text, "time": datetime.now().strftime("%H:%M")})
+
+    def show(self) -> None:
+        self.setVisible(True)
+
+    def hide(self) -> None:
+        self.setVisible(False)
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802 — как у QWidget
+        self._host.send({"type": "status_visible", "visible": visible})
+
+    def frameGeometry(self) -> QRect:  # noqa: N802 — как у QWidget
+        return QRect(self._geometry)
+
+    def resend(self) -> None:
+        """Electron перезапустился — отправить ему всё заново."""
+        self._send()
+
+    # ---------- внутреннее ----------
+
+    def _update(self, **fields) -> None:
+        self._state.update(fields)
+        self._changed()
+
+    def _changed(self) -> None:
+        if not self._flush.isActive():
+            self._flush.start()
+
+    def _send(self) -> None:
+        cfg = self._cfg
+        x, y = to_physical(cfg["x"], cfg["y"])
+        state = dict(self._state, click_through=cfg["click_through"], style=style_of(cfg),
+                     place={"position": cfg["position"], "x": x, "y": y, "margin": cfg["margin"]})
+        self._host.send({"type": "status", "state": state})
+
+    def _on_event(self, message: dict) -> None:
+        kind = message.get("type")
+        if kind == "status_action" and message.get("action") in self.ACTIONS:
+            getattr(self, self.ACTIONS[message["action"]]).emit()
+        elif kind == "status_moved":
+            self.moved.emit(*from_physical(message["x"], message["y"]))
+        elif kind == "status_bounds":
+            left, top = from_physical(message["x"], message["y"])
+            right, bottom = from_physical(message["x"] + message["width"] - 1, message["y"] + message["height"] - 1)
+            self._geometry = QRect(QPoint(left, top), QPoint(right, bottom))
+
+
+class ElectronGlass:
+    """Окно меток «письма на стекле» в Electron — с тем же набором методов, что у glass_overlay.GlassOverlay."""
+
+    STATUS_HIDE_MS = 4000
+
+    def __init__(self, host: ElectronHost, scanning_text: str, capturable: bool = False):
+        self._host = host
+        self._scanning_text = scanning_text
+        self._capturable = capturable
+        self._has_marks = False
+
+    @property
+    def has_marks(self) -> bool:
+        return self._has_marks
+
+    def show_scanning(self, monitor) -> None:
+        self._has_marks = False
+        self._show("scanning", monitor, [], {"text": self._scanning_text, "kind": "busy"})
+
+    def show_marks(self, monitor, marks: list, note: str) -> None:
+        self._has_marks = bool(marks)
+        status = {"text": note, "kind": "ok" if marks else "idle", "hideAfter": self.STATUS_HIDE_MS}
+        self._show("marks", monitor, marks, status)
+
+    def show_error(self, monitor, text: str) -> None:
+        self._has_marks = False
+        self._show("error", monitor, [], {"text": text, "kind": "error", "hideAfter": self.STATUS_HIDE_MS})
+
+    def clear(self) -> None:
+        self._has_marks = False
+        self._host.send({"type": "glass", "action": "clear"})
+
+    def _show(self, action: str, monitor, marks: list, status: dict) -> None:
+        self._host.send({
+            "type": "glass", "action": action, "capturable": self._capturable, "status": status,
+            "monitor": {"left": monitor.left, "top": monitor.top, "width": monitor.width, "height": monitor.height},
+            "marks": [{"kind": m.kind, "answer": m.answer, "box": list(m.box), "dot": list(m.dot),
+                       "text_at": list(m.text_at), "color": m.color, "outline": m.outline} for m in marks],
+        })
+
+
+def serialize_menu(menu: QMenu, actions: list[QAction]) -> list[dict]:
+    """Меню Qt → пункты для меню трея в Electron. Действия складываются в actions: номер пункта — индекс в списке."""
+    items: list[dict] = []
+    for action in menu.actions():
+        if action.isSeparator():
+            items.append({"type": "separator"})
+        elif action.menu() is not None:
+            items.append({"label": action.text(), "submenu": serialize_menu(action.menu(), actions)})
+        else:
+            actions.append(action)
+            item = {"id": len(actions) - 1, "label": action.text(), "enabled": action.isEnabled()}
+            if action.isCheckable():
+                exclusive = action.actionGroup() is not None and action.actionGroup().isExclusive()
+                item.update(type="radio" if exclusive else "checkbox", checked=action.isChecked())
+            items.append(item)
+    return items
+
+
+class ElectronTray(QObject):
+    """Значок в трее через Electron — с методами QSystemTrayIcon, которыми пользуется app.py."""
+
+    double_clicked = Signal()
+
+    def __init__(self, host: ElectronHost, icon: Path):
+        super().__init__()
+        self._host = host
+        self._icon = str(icon)
+        self._tooltip = "Smart Overlay"
+        self._items: list[dict] = []
+        self._actions: list[QAction] = []
+        self._menu: QMenu | None = None
+        host.event.connect(self._on_event)
+
+    def setContextMenu(self, menu: QMenu) -> None:  # noqa: N802 — как у QSystemTrayIcon
+        self._menu = menu  # действия живут, пока живёт меню
+        self._actions = []
+        self._items = serialize_menu(menu, self._actions)
+        self._send()
+
+    def setToolTip(self, text: str) -> None:  # noqa: N802
+        if text != self._tooltip:
+            self._tooltip = text
+            self._host.send({"type": "tray", "icon": self._icon, "tooltip": text})
+
+    def show(self) -> None:
+        self._send()
+
+    def hide(self) -> None:
+        pass  # значок исчезает вместе с процессом Electron
+
+    def resend(self) -> None:
+        self._send()
+
+    def _send(self) -> None:
+        self._host.send({"type": "tray", "icon": self._icon, "tooltip": self._tooltip, "items": self._items})
+
+    def _on_event(self, message: dict) -> None:
+        kind = message.get("type")
+        if kind == "tray_click":
+            index = message.get("id")
+            if isinstance(index, int) and 0 <= index < len(self._actions):
+                self._actions[index].trigger()
+        elif kind == "tray_double_click":
+            self.double_clicked.emit()
