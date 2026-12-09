@@ -168,7 +168,7 @@ const KEY_NAMES = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRi
   Insert: "insert", Delete: "delete" };
 // Порядок строк на панели «Управление»: runtime — состояние программы, остальное — поля настроек
 const CONTROL_ROWS = [["runtime", "listening"], ["files", "enabled"], ["detector", "auto_answer"], ["screenshot", "enabled"],
-  ["detector", "use_llm_check"], ["runtime", "overlay_visible"], ["overlay", "click_through"],
+  ["glass", "enabled"], ["detector", "use_llm_check"], ["runtime", "overlay_visible"], ["overlay", "click_through"],
   ["overlay", "show_transcript"], ["runtime", "move_mode"]];
 const RUNTIME_TEXT = { listening: ["listening", "listening_help"], overlay_visible: ["overlay_visible", ""],
   move_mode: ["move_window", "move_help"] };
@@ -658,7 +658,8 @@ function buildControl(field, id, { get, set }, sectionKey) {
 
     case "monitor":
       return el("select", { id, onchange: (e) => set(parseInt(e.target.value, 10)) },
-        devices.monitors.map((m) => el("option", { value: m.index, selected: m.index === get() }, m.label)));
+        devices.monitors.map((m) => el("option", { value: m.index, selected: m.index === get() },
+          sectionKey === "glass" && m.index === 0 ? M.glass_cursor : m.label)));  // «все мониторы» → под курсором
 
     case "textarea": {
       const area = el("textarea", { id, value: get(), spellcheck: false, oninput: (e) => set(e.target.value) });
