@@ -307,7 +307,8 @@ class Controller(QObject):
         if host is None or not host.alive:
             return False
         host.send({"type": "page", "page": page, "url": url, "icon": str(ICON_PATH.with_suffix(".ico")),
-                   "strings": {key: msg(f"page.{key}") for key in ("unsaved", "unsaved_detail", "leave", "stay")}})
+                   "strings": {key: msg(f"page.{key}") for key in ("unsaved", "unsaved_detail", "leave", "stay")},
+                   "style": electron_ui.style_of(self.store.get()["overlay"])})
         return True
 
     @staticmethod

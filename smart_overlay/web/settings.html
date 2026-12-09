@@ -125,7 +125,10 @@
 
   /* ---------- раскладка ---------- */
   .layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 24px; max-width: 1320px; margin: 0 auto;
-            padding: 22px 20px 110px; } /* внизу — место под круглые кнопки */
+            padding: 22px 20px; }
+  /* Место под круглые кнопки — внутри main, а не у .layout: иначе в конце прокрутки левая панель «липнет»
+     к уже закончившемуся контейнеру и уезжает вверх вместе со страницей */
+  main { min-width: 0; padding-bottom: 88px; }
   nav { display: flex; flex-direction: column; gap: 2px; overflow-x: hidden; overflow-y: auto; }
   nav a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; color: var(--muted);
           font-size: 13.5px; line-height: 1.3; text-decoration: none; transition: background var(--fast), color var(--fast); }
@@ -133,6 +136,24 @@
   nav a:hover { background: var(--raised); color: var(--text); }
   nav a.active { background: var(--accent-soft); color: var(--text); }
   nav a.active .ic { color: var(--accent); }
+  nav .cat { display: flex; flex-direction: column; gap: 2px; }
+  nav a.cat-link { color: var(--text); font-weight: 600; }
+  nav a.cat-link .ic { color: var(--muted); }
+  nav .cat.open > a.cat-link .ic { color: var(--accent); }
+  nav .cat-items { display: none; flex-direction: column; gap: 1px; margin: 0 0 6px 17px; padding-left: 9px;
+                   border-left: 1px solid var(--border); }
+  nav .cat.open .cat-items { display: flex; animation: unfold 220ms ease-out; }
+  nav a.sec-link { padding: 5px 9px; font-size: 12.5px; }
+  nav a.sec-link .ic { width: 14px; height: 14px; }
+  @keyframes unfold { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+  /* открытие страницы (в том числе переход из истории): панель и заголовок проявляются, плитки — по очереди */
+  header, .side { animation: page-in 260ms ease-out both; }
+  .side { animation-delay: 40ms; }
+  @keyframes page-in { from { opacity: 0; } to { opacity: 1; } }
+  /* появление элементов категории по очереди */
+  main.enter .anim { animation: rise 340ms cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 24ms); }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
   section { margin-bottom: 36px; scroll-margin-top: calc(var(--head-h) + 18px); }
   .sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; }
   .sec-icon { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 8px;
@@ -323,11 +344,14 @@
           padding: 8px 16px; overflow-x: auto; border-bottom: 1px solid var(--border); background: rgba(18, 18, 22, .92);
           backdrop-filter: blur(12px); }
     nav a { flex: none; white-space: nowrap; }
+    nav .cat { display: contents; }
+    nav .cat .cat-items { display: none !important; }
+    nav .cat.open > a.cat-link { background: var(--accent-soft); }
     header { padding: 0 12px; }
   }
   @media (max-width: 680px) { .status { max-width: 220px; } }
   @media (max-width: 460px) { .tile.w2 { grid-column: 1 / -1; } }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
@@ -476,6 +500,21 @@ const SECTION_ICONS = { control: "sliders-horizontal", presets: "bookmark", file
   ai: "bot", gemini: "sparkles", claude: "asterisk", audio: "volume-2", whisper: "audio-lines",
   detector: "message-circle-question", screenshot: "camera", glass: "pen-line", overlay: "panel-top",
   answers: "app-window", history: "history", hotkeys: "keyboard", prompts: "scroll-text" };
+// Категории: на странице видны разделы только одной категории, у каждой — своя прокрутка
+const CATEGORIES = [
+  ["main", "layout-dashboard", ["control", "presets", "files"]],
+  ["models", "brain", ["ai", "gemini", "claude", "prompts"]],
+  ["listening", "ear", ["audio", "whisper", "detector"]],
+  ["screen", "monitor", ["screenshot", "glass"]],
+  ["windows", "app-window", ["overlay", "answers"]],
+  ["app", "settings", ["language", "history", "hotkeys"]],
+];
+const categoryOf = (key) => (CATEGORIES.find(([, , keys]) => keys.includes(key)) || CATEGORIES[CATEGORIES.length - 1])[0];
+let category = (() => {
+  const hash = decodeURIComponent(location.hash.slice(1));
+  if (hash.startsWith("cat-") && CATEGORIES.some(([key]) => key === hash.slice(4))) return hash.slice(4);
+  return hash ? categoryOf(hash.split(".")[0]) : "main";
+})();
 const KIND_ICONS = { bool: "toggle-right", int: "sliders-horizontal", float: "sliders-horizontal", select: "list",
   text: "type", secret: "key-round", textarea: "file-text", hotkey: "keyboard", audio_device: "speaker", monitor: "monitor" };
 const FIELD_ICONS = {
@@ -627,6 +666,10 @@ async function load() {
   runtime = status.runtime;
   accept(settings);
   render();
+  const hash = decodeURIComponent(location.hash.slice(1));
+  const target = hash && !hash.startsWith("cat-") && document.getElementById(hash);
+  if (target && target !== document.querySelector("main > section:not([hidden])")) target.scrollIntoView({ block: "start" });
+  animateIn();
 }
 
 function renderSwitcher() {
@@ -646,16 +689,79 @@ function render() {
   renderSwitcher();
   const sections = schema.filter((s) => s.key !== "presets" && visibleFields(s).length);
   const nav = [["control", M.control], ["presets", sectionOf("presets").title], ...sections.map((s) => [s.key, s.title])];
-  document.getElementById("nav").replaceChildren(...nav.map(([key, title]) =>
-    el("a", { href: "#" + key }, icon(SECTION_ICONS[key] || "settings"), title)));
+  document.getElementById("nav").replaceChildren(...CATEGORIES.map(([cat, catIcon]) => {
+    const items = nav.filter(([key]) => categoryOf(key) === cat);
+    if (!items.length) return null;
+    return el("div", { class: "cat", "data-cat": cat },
+      el("a", { href: "#cat-" + cat, class: "cat-link" }, icon(catIcon), M["cat_" + cat] || cat),
+      el("div", { class: "cat-items" }, ...items.map(([key, title]) =>
+        el("a", { href: "#" + key, class: "sec-link" }, icon(SECTION_ICONS[key] || "settings"), title))));
+  }).filter(Boolean));
   const footer = el("footer", {},
     M.config_file, " ", el("code", {}, meta.config_path), el("br"), M.log_file, " ", el("code", {}, meta.log_path));
   document.getElementById("main").replaceChildren(
     renderControls(), renderPresets(), ...sections.map(renderSection).filter(Boolean), footer);
+  applyCategory();
   updateDirty();
   observeSections();
   window.scrollTo(0, scroll);
 }
+
+// ---------- категории ----------
+
+function applyCategory() {
+  for (const section of document.querySelectorAll("main > section")) section.hidden = categoryOf(section.id) !== category;
+  for (const node of document.querySelectorAll("nav .cat")) node.classList.toggle("open", node.dataset.cat === category);
+}
+
+// Переход в категорию (и к разделу в ней): своя прокрутка с начала, элементы появляются по очереди
+function showCategory(cat, sectionKey = null) {
+  const changed = cat !== category;
+  category = cat;
+  applyCategory();
+  if (changed) {
+    window.scrollTo(0, 0);
+    animateIn();
+  }
+  const first = document.querySelector("main > section:not([hidden])");
+  const target = sectionKey && document.getElementById(sectionKey);
+  if (target && target !== first) target.scrollIntoView({ behavior: changed ? "auto" : "smooth", block: "start" });
+  else if (!changed) window.scrollTo({ top: 0, behavior: "smooth" });
+  history.replaceState(null, "", location.pathname + location.search + "#" + (sectionKey || "cat-" + cat));
+  markActive(sectionKey);
+}
+
+function animateIn() {
+  const main = document.getElementById("main");
+  let index = 0;
+  for (const section of main.querySelectorAll(":scope > section:not([hidden])")) {
+    for (const child of section.children) {
+      const parts = child.classList.contains("grid") ? child.children : [child];
+      for (const node of parts) {
+        node.classList.add("anim");
+        node.style.setProperty("--i", Math.min(index++, 16));
+      }
+    }
+  }
+  main.classList.remove("enter");
+  void main.offsetWidth;  // перезапуск анимации
+  main.classList.add("enter");
+  clearTimeout(animateIn.timer);
+  animateIn.timer = setTimeout(() => main.classList.remove("enter"), 900);
+}
+
+document.addEventListener("click", (event) => {
+  const link = event.target.closest('a[href^="#"]');
+  if (!link) return;
+  const key = decodeURIComponent(link.hash.slice(1));
+  if (key.startsWith("cat-")) {
+    event.preventDefault();
+    showCategory(key.slice(4));
+  } else if (document.getElementById(key)?.matches("main > section")) {
+    event.preventDefault();
+    showCategory(categoryOf(key), key);
+  }
+});
 
 // ---------- подсказки за кружком «?» ----------
 
@@ -1280,6 +1386,7 @@ function secretTile(o, provider, set) {
         meta.keys[provider].set = true;
         values[provider].api_key = null;
         document.getElementById("control").replaceWith(renderControls());
+        applyCategory();
         input.value = "";
         input.placeholder = M.key_saved;
         message += ". " + M.key_stored;
@@ -1329,7 +1436,10 @@ async function save() {
       const node = document.getElementById("error-" + id);
       if (node) node.textContent = message;
     }
-    document.getElementById(entries[0]?.[0])?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const first = document.getElementById(entries[0]?.[0]);
+    const section = first?.closest("main > section");
+    if (section && categoryOf(section.id) !== category) showCategory(categoryOf(section.id));
+    first?.scrollIntoView({ behavior: "smooth", block: "center" });
     toast(M.save_failed);
     return;
   }
@@ -1360,6 +1470,7 @@ async function refresh() {
     }
     version = settings.version;
     document.getElementById("control").replaceWith(renderControls());
+    applyCategory();
     renderSwitcher();
     updateDirty();
     return;
@@ -1369,17 +1480,31 @@ async function refresh() {
   render();
 }
 
+function markActive(key) {
+  const links = [...document.querySelectorAll("nav .cat.open .sec-link")];
+  const active = links.find((a) => a.hash.slice(1) === key) || (key ? null : links[0]);
+  if (!active) return;
+  links.forEach((a) => a.classList.toggle("active", a === active));
+}
+
+// Какой раздел сейчас читают: последний, чей заголовок поднялся выше трети окна; в самом низу — последний
+function spySections() {
+  const sections = [...document.querySelectorAll("main > section:not([hidden])")];
+  if (!sections.length) return;
+  const line = window.innerHeight / 3;
+  const atBottom = window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+  let current = sections[0];
+  for (const section of sections) if (section.getBoundingClientRect().top <= line) current = section;
+  markActive(atBottom ? sections[sections.length - 1].id : current.id);
+}
+let spyFrame = 0;
+window.addEventListener("scroll", () => {
+  cancelAnimationFrame(spyFrame);
+  spyFrame = requestAnimationFrame(spySections);
+}, { passive: true });
+window.addEventListener("resize", () => requestAnimationFrame(spySections));
 function observeSections() {
-  const links = Object.fromEntries([...document.querySelectorAll("nav a")].map((a) => [a.hash.slice(1), a]));
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) {
-        Object.values(links).forEach((a) => a.classList.remove("active"));
-        links[entry.target.id]?.classList.add("active");
-      }
-    }
-  }, { rootMargin: "-80px 0px -70% 0px" });
-  document.querySelectorAll("main > section").forEach((s) => observer.observe(s));
+  requestAnimationFrame(spySections);
 }
 
 

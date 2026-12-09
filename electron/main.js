@@ -48,7 +48,7 @@ function handle(message) {
     case "status": statusbar.applyState(message.state); break;
     case "status_visible": statusbar.setVisible(message.visible); break;
     case "transcript": statusbar.transcript(message.text, message.time); break;
-    case "page": pages.open(message.page, message.url, message.icon, message.strings); break;
+    case "page": pages.open(message.page, message.url, message.icon, message.strings, message.style); break;
     case "tray": tray.update(message); break;
     case "glass": glass.show(message); break;
     case "chat": if (message.action === "close") chat.hide(); else chat.open(message); break;

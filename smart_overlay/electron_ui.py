@@ -57,7 +57,7 @@ def from_physical(x: int, y: int) -> tuple[int, int]:
 
 
 def style_of(style_cfg: dict) -> dict:
-    return {key: style_cfg[key] for key in ("font_size", "opacity", "exclude_from_capture")}
+    return {key: style_cfg[key] for key in ("font_size", "opacity", "exclude_from_capture", "translucent")}
 
 
 class ElectronHost(QObject):

@@ -68,6 +68,8 @@ function floatingWindow(page, options = {}) {
     if (input.control && ["+", "-", "=", "0"].includes(input.key)) event.preventDefault();
   });
   guardNavigation(win);
+  // CSS полупрозрачности, вставленный до загрузки страницы, пропадает вместе со старым документом
+  win.webContents.on("dom-ready", () => { if (win.translucentOn) setTranslucent(win, true, true); });
   win.webContents.on("console-message", (event) => { // ошибки страниц — в журнал программы
     if (event.level === "error") log(`${page}: ${event.message} (${event.sourceId}:${event.lineNumber})`);
   });
@@ -94,13 +96,47 @@ function guardNavigation(win, allowed = () => false) {
 
 function applyStyle(win, style) {
   if (!style || win.isDestroyed()) return;
-  win.setOpacity(style.opacity ?? 1);
   win.setContentProtection(Boolean(style.exclude_from_capture));
+  setTranslucent(win, style.translucent);
+  win.setOpacity(translucentOpacity(win, style.opacity ?? 1));
 }
+
+// Полупрозрачные окна: фон страницы полупрозрачный, плитки, поля и кнопки — нет (карточки на стекле).
+// Сквозь фон видно то, что под окном, только если у окна материал acrylic и оно «слоистое» (прозрачность < 1):
+// иначе Windows заливает неактивное окно серым. Активное окно (настройки, вопрос) ещё и размывает фон.
+const MATERIAL_SUPPORTED = process.platform === "win32" && Number(require("os").release().split(".")[2]) >= 22621;
+const TRANSLUCENT_CSS = `
+  :root { --bg: rgba(18, 18, 22, 0.76) !important; }
+  html { background: transparent !important; }
+  body { background: var(--bg) !important; min-height: 100vh; }
+  /* заголовок, полоса тегов, заголовок окна: свой фон не нужен — общий полупрозрачный под ними тот же,
+     а прокручиваемый текст под ними размывается */
+  header, footer#meta, body::before { background: transparent !important; backdrop-filter: blur(18px); }
+`;
+
+function setTranslucent(win, on, force = false) {
+  if (win.isDestroyed()) return;
+  on = Boolean(on) && MATERIAL_SUPPORTED;
+  if (!force && Boolean(win.translucentOn) === on) return;
+  win.translucentOn = on;
+  try {
+    win.setBackgroundColor(on ? "#00000000" : "#121216");
+    win.setBackgroundMaterial(on ? "acrylic" : "none");
+  } catch (error) {
+    log(`полупрозрачный фон недоступен: ${error.message}`);
+  }
+  const contents = win.webContents;
+  if (contents.translucentKey && !force) contents.removeInsertedCSS(contents.translucentKey).catch(() => {});
+  contents.translucentKey = null;
+  if (on) contents.insertCSS(TRANSLUCENT_CSS).then((key) => { contents.translucentKey = key; }).catch(() => {});
+  win.setOpacity(translucentOpacity(win, win.getOpacity()));
+}
+
+const translucentOpacity = (win, opacity) => (win.translucentOn ? Math.min(opacity, 0.99) : opacity);
 
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 
 module.exports = {
   send, setSender, log, toDip, toPhysical, rectToPhysical, workAreaAt, placeWindow, floatingWindow, guardNavigation,
-  applyStyle, easeOut,
+  applyStyle, setTranslucent, easeOut,
 };

@@ -2,13 +2,13 @@
 // Верхняя панель страницы становится заголовком окна, кнопки Windows рисуются поверх справа.
 
 const { BrowserWindow, dialog, nativeImage } = require("electron");
-const { guardNavigation, log } = require("./common");
+const { guardNavigation, log, setTranslucent } = require("./common");
 
 const TITLE_BAR = { color: "#121216", symbolColor: "#ececf1", height: 40 };
 const SIZES = { "/": { width: 1180, height: 860 }, "/history": { width: 1100, height: 820 } };
 const windows = new Map(); // страница → окно
 
-function open(page, url, icon, strings = {}) {
+function open(page, url, icon, strings = {}, style = {}) {
   const existing = windows.get(page);
   if (existing && !existing.isDestroyed()) {
     if (existing.isMinimized()) existing.restore();
@@ -34,6 +34,11 @@ function open(page, url, icon, strings = {}) {
   guardNavigation(win, (target) => target.startsWith(origin)); // свои страницы — здесь, чужие — в браузере
   windows.set(page, win);
   win.on("closed", () => windows.delete(page));
+  // Полупрозрачный фон: вставленный CSS живёт до перехода на другую страницу — ставим заново на каждой
+  win.webContents.on("dom-ready", () => setTranslucent(win, style.translucent, true));
+  if (style.translucent) {
+    try { win.setTitleBarOverlay({ ...TITLE_BAR, color: "#00000000" }); } catch {} // кнопки окна — на общем фоне
+  }
   // Страница не даёт уйти, пока есть несохранённые изменения: спрашиваем, как это делает браузер
   win.webContents.on("will-prevent-unload", (event) => {
     const choice = dialog.showMessageBoxSync(win, {

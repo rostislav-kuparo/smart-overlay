@@ -487,6 +487,13 @@ SCHEMA: tuple[Section, ...] = (
               T("Для строки состояния и окон ответов.", "Для рядка стану та вікон відповідей.",
                 "For the status window and answer windows."),
               min=0.3, max=1.0, step=0.02),
+        Field("translucent", True, T("Полупрозрачные окна", "Напівпрозорі вікна", "Translucent windows"),
+              T("Фон окон программы пропускает размытое изображение под ними, текст остаётся чётким. Нужна Windows 11 "
+                "и новый вид программы (Electron). Окна настроек и истории меняются при следующем открытии.",
+                "Фон вікон програми пропускає розмите зображення під ними, текст лишається чітким. Потрібна Windows 11 "
+                "і новий вигляд програми (Electron). Вікна налаштувань та історії змінюються при наступному відкритті.",
+                "Window backgrounds let a blurred image of what is underneath show through; text stays sharp. Needs "
+                "Windows 11 and the new look (Electron). Settings and history windows change the next time they open.")),
         Field("click_through", False, T("Пропускать клики сквозь строку состояния", "Пропускати кліки крізь рядок стану",
                                         "Click-through status window"),
               T("Выключено — строку можно таскать мышью и растягивать за края. Включено — мышь проходит сквозь неё; "

@@ -55,6 +55,13 @@
   html.titlebar header a.button.icon-only { width: 30px; height: 28px; }
   .tab-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding-bottom: 6px; }
   @media (max-width: 760px) { .tab-actions .status { display: none; } }
+  /* появление: страница (в том числе переход из настроек), вкладки, записи по очереди */
+  header, .tabs { animation: page-in 260ms ease-out both; }
+  .view-in .toolbar { animation: rise 300ms cubic-bezier(.2, .7, .2, 1) both; }
+  .anim { animation: rise 340ms cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 28ms + 40ms); }
+  @keyframes page-in { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) { *, .anim { animation: none !important; } }
   button, a.button { font: inherit; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
            background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; text-decoration: none;
            transition: background var(--fast), border-color var(--fast), color var(--fast); }
@@ -318,6 +325,7 @@ function renderEvents() {
     }
     list.replaceChildren(...nodes);
   }
+  stagger(list);
   const moreButton = document.getElementById("more");
   moreButton.hidden = !more;
 }
@@ -384,6 +392,7 @@ async function loadTranscript() {
   const scroll = window.scrollY;
   const reply = await api("/api/history/phrases?" + new URLSearchParams({ day: state.transcriptDay }));
   if (!reply.phrases.length) { container.replaceChildren(el("div", { class: "empty" }, M.empty_transcript)); return; }
+  queueMicrotask(() => stagger(container));
   container.replaceChildren(...reply.phrases.map((phrase) => el("div", { class: "phrase" },
     el("time", {}, timeOf(phrase.ts)),
     el("div", {}, phrase.text),
@@ -414,8 +423,30 @@ async function showEvent(id, day) {
 
 // ---------- вкладки, фильтры, обновление ----------
 
+// Анимация появления: при открытии страницы и при смене вкладки — записи выезжают по очереди.
+// Обновления списка в фоне не анимируются.
+let animateNext = true;
+function stagger(container) {
+  if (!animateNext) return;
+  animateNext = false;
+  [...container.children].slice(0, 14).forEach((node, index) => {
+    node.style.setProperty("--i", index);
+    node.classList.remove("anim");
+    void node.offsetWidth;
+    node.classList.add("anim");
+  });
+}
+
 function switchTab(tab) {
+  const changed = tab !== state.tab;
   state.tab = tab;
+  if (changed) {
+    animateNext = true;
+    const view = document.getElementById(tab === "transcript" ? "view-transcript" : "view-events");
+    view.classList.remove("view-in");
+    void view.offsetWidth;
+    view.classList.add("view-in");
+  }
   document.getElementById("tab-events").classList.toggle("active", tab === "events");
   document.getElementById("tab-transcript").classList.toggle("active", tab === "transcript");
   document.getElementById("view-events").hidden = tab !== "events";

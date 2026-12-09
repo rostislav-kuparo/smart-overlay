@@ -18,7 +18,7 @@ function run(handle) {
     type: "status", state: {
       text: "Слушаю", kind: "ok", provider: "Gemini", preset: "Укр Мова", listening: true, context: true,
       glass_enabled: true, glass_active: false, strings: STATUS_STRINGS,
-      style: { font_size: 11, opacity: 0.97, exclude_from_capture: false },
+      style: { font_size: 11, opacity: 0.97, exclude_from_capture: false, translucent: true },
       place: { position: "top-right", margin: 24 },
     },
   });
@@ -35,7 +35,7 @@ function run(handle) {
   ].join("");
   if (process.argv.includes("--chat")) { // окно «спросить текстом» с банком ответов
     setTimeout(() => handle({
-      type: "chat", action: "open", fontSize: 11, style: { opacity: 1, exclude_from_capture: false },
+      type: "chat", action: "open", fontSize: 11, style: { opacity: 1, exclude_from_capture: false, translucent: true },
       strings: { title: "Спросить текстом", placeholder_bank: "Вопрос или номер из банка ответов, например 3",
         hint: "Enter — спросить · Shift+Enter — новая строка · ↑↓ — вопрос из банка · Esc — закрыть",
         bank: "Банк ответов — готовый ответ сразу", nothing: "В банке такого нет — спросим модель",
@@ -74,7 +74,7 @@ function run(handle) {
       type: "open", id: 1, question: "Как найти площадь круга, если известен диаметр?",
       meta: ["12:00:00", "Укр Мова", "gemini-flash"], reask: "Claude", strings: STRINGS,
       x: 600, y: 300, width: 560, height: 0, maxRatio: 0.6,
-      style: { font_size: 11, opacity: 0.97, exclude_from_capture: false },
+      style: { font_size: 11, opacity: 0.97, exclude_from_capture: false, translucent: true },
     });
     const words = answer.split(/(?<= )/);
     let i = 0;

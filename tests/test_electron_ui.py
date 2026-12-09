@@ -89,7 +89,7 @@ def qapp():
 
 
 OVERLAY_CFG = {"x": 10, "y": 20, "position": "custom", "margin": 24, "click_through": False,
-               "font_size": 11, "opacity": 0.9, "exclude_from_capture": True}
+               "font_size": 11, "opacity": 0.9, "exclude_from_capture": True, "translucent": True}
 
 
 def test_status_sends_state_once_per_loop_and_routes_buttons(qapp, monkeypatch):
