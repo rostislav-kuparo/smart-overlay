@@ -1,8 +1,8 @@
 """Предметы группы (темы в Telegram) → пресеты. Правила — в docs/bot-contract.md.
 
 Связь держится на subject_id. Контекст, файлы и активный пресет не трогаются никогда, удалённый пользователем предмет
-(hidden) не возвращается, архивный только помечается. Пресет, который человек завёл сам под похожим именем, без
-спроса не связывается: предлагаем, решает он.
+(hidden) не возвращается, архивный только помечается. Пресет, который человек завёл сам, связывается с предметом сразу,
+если называется так же; если только похоже — предлагаем, решает он.
 """
 
 import re
@@ -50,6 +50,19 @@ def suggestions(cfg: dict, subjects: list[dict]) -> list[dict]:
              "preset": free[m]["name"]} for n, m in sorted(found.items())]
 
 
+def _link_same_names(cfg: dict, subjects: list[dict], group: str) -> bool:
+    """«Укр Мова» у человека и «Укр мова» в группе — один предмет, спрашивать не о чем. Но если под название подходят
+    двое, выбирает человек."""
+    changed = False
+    free = [p for p in visible_presets(cfg) if not p.get("subject_id")]
+    for offer in suggestions(cfg, subjects):
+        same = [p for p in free if similarity(offer["name"], p["name"]) == 1.0]
+        twins = [s for s in subjects if not s.get("archived") and similarity(offer["name"], s["name"]) == 1.0]
+        if len(same) == len(twins) == 1:
+            changed = link(cfg, twins[0], same[0]["id"], group) or changed
+    return changed
+
+
 def _free_name(cfg: dict, name: str, group: str, skip: dict | None = None) -> str:
     """Названия видимых пресетов не повторяются — к занятому добавляем группу, потом номер."""
     name = " ".join(name.split())[:60] or "?"
@@ -67,7 +80,7 @@ def _create(cfg: dict, subject: dict, group: str) -> None:
 
 def apply(cfg: dict, subjects: list[dict], group: str) -> bool:
     """Привести пресеты в соответствие с предметами группы. cfg меняется на месте; True — что-то изменилось."""
-    changed = False
+    changed = _link_same_names(cfg, subjects, group)
     by_subject = {p["subject_id"]: p for p in cfg["presets"]["items"] if p.get("subject_id")}
     waiting = {s["subject_id"] for s in suggestions(cfg, subjects)}
     for subject in subjects:

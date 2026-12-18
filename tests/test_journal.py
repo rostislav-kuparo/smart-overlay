@@ -117,7 +117,7 @@ def teams(monkeypatch):
     """Teams с окном встречи 7: window — снимок окна (None — не снялось), share — что отвечает UI Automation."""
     state = {"hwnd": 7, "minimized": False, "window": Image.new("RGB", (800, 450), "white"), "share": [SHARE]}
 
-    def bounds(hwnd):
+    def bounds(hwnd, timeout=None):
         share = state["share"].pop(0) if len(state["share"]) > 1 else state["share"][0]
         if isinstance(share, Exception):
             raise share
@@ -132,22 +132,67 @@ def teams(monkeypatch):
     return state
 
 
-def test_origin_of_every_kind_of_shot(teams):
+def test_only_the_share_is_captured(teams):
     grabber = lecture.MeetingGrabber()
-    assert grabber(CFG).origin == "teams_window"  # где демонстрация, ещё неизвестно
+    assert grabber(CFG) is None  # где демонстрация, ещё неизвестно
+    grabber._share = (7, None)
+    assert grabber(CFG) is None  # встреча идёт, но ничего не показывают
     grabber._share = (7, SHARE)
     assert grabber(CFG).origin == "share_exact" and grabber(CFG).image.size == (640, 360)
     grabber._share = (7, TRIMMED)
     assert grabber(CFG).origin == "share_trimmed"
     grabber._share = (8, SHARE)  # область чужого окна не годится
-    assert grabber(CFG).origin == "teams_window"
-    assert lecture.grab(CFG).origin == "teams_window"
+    assert grabber(CFG) is None
     teams["window"] = None  # окно не снялось: берём место на экране, а поверх может лежать что угодно
     grabber._share = (7, SHARE)
-    assert grabber(CFG).origin == "monitor"
+    assert grabber(CFG).origin == "monitor" and grabber(CFG).share == SHARE
     teams["hwnd"] = None
-    assert lecture.MeetingGrabber()(CFG).origin == "monitor" and lecture.grab(CFG).origin == "monitor"
-    assert lecture.grab({**CFG, "lecture": {"source": "monitor"}}).origin == "monitor"
+    with pytest.raises(lecture.MeetingHidden):
+        grabber(CFG)
+    assert grabber({**CFG, "lecture": {"source": "monitor"}}).origin == "monitor"  # монитор — только по выбору
+
+
+def test_share_for_a_question(teams):
+    assert lecture.grab_now(CFG).origin == "share_exact"
+    teams["share"] = [None]
+    assert lecture.grab_now(CFG) is None
+    teams["hwnd"], teams["share"] = None, [SHARE]
+    assert lecture.grab_now(CFG) is None
+    assert lecture.grab_now({**CFG, "lecture": {"source": "monitor"}}).origin == "monitor"
+
+
+def test_minimized_during_the_share(teams):
+    grabber = lecture.MeetingGrabber()
+
+    def hidden(minimized):
+        teams.update(hwnd=None, minimized=minimized)
+        with pytest.raises(lecture.MeetingHidden):
+            grabber(CFG)
+        return grabber.share_hidden
+
+    assert not hidden(True)  # ничего не показывали — слайды не пропадают
+    teams["hwnd"] = 7
+    grabber._share = (7, SHARE)
+    grabber(CFG)
+    assert hidden(True)
+    teams["hwnd"] = 7
+    grabber(CFG)
+    assert not grabber.share_hidden
+    assert not hidden(False) and not hidden(True)  # встреча закончилась, а следующую свернули сразу
+
+
+def test_unknown_teams_language_is_noticed(teams, monkeypatch):
+    grabber = lecture.MeetingGrabber()
+    asked = []
+    monkeypatch.setattr(teams_ui, "unknown_language", lambda hwnd: asked.append(hwnd) or True)
+    grabber._check_language(7)
+    assert not grabber.unknown_language and not asked  # может, просто ещё не показывают
+    grabber.LANGUAGE_CHECK_S = 0
+    grabber._check_language(7)
+    grabber._check_language(7)
+    assert grabber.unknown_language and asked == [7]
+    grabber._ask_share(7)
+    assert not grabber.unknown_language
 
 
 def confirmed(teams, shares, retake=True, seen=SHARE):
@@ -161,13 +206,54 @@ def test_share_is_confirmed_after_the_shot(teams):
     moved = ((0.2, 0.1, 0.9, 0.9), True)
     almost = ((0.102, 0.1, 0.9, 0.9), True)
     assert confirmed(teams, [almost]).origin == "share_exact"
-    assert confirmed(teams, [None]).origin == "teams_window"  # демонстрация кончилась, а область ещё помнилась
+    assert confirmed(teams, [None]) is None  # демонстрация кончилась, а область ещё помнилась
     shot = confirmed(teams, [moved, moved])  # демонстрация сдвинулась — снимок переделан по новой области
     assert shot.origin == "share_exact" and shot.share == moved
-    assert confirmed(teams, [moved, SHARE]).origin == "teams_window"  # всё время меняется — не ручаемся
-    assert confirmed(teams, [moved], retake=False).origin == "teams_window"
-    assert confirmed(teams, [RuntimeError("PowerShell")]).origin == "teams_window"
+    assert confirmed(teams, [moved, SHARE]) is None  # всё время меняется — не ручаемся
+    assert confirmed(teams, [moved], retake=False) is None
+    assert confirmed(teams, [RuntimeError("PowerShell")]) is None
     assert confirmed(teams, [TRIMMED, TRIMMED]).origin == "share_trimmed"
+    teams["window"] = None
+    assert confirmed(teams, [None]) is None  # снимок экрана вместо окна тоже только во время демонстрации
+
+
+class Confirming(FakeScreen):
+    """Показывают с перерывами: showing — есть ли демонстрация, sure — подтвердится ли снимок."""
+    showing, sure = True, True
+
+    def __call__(self, cfg):
+        return super().__call__(cfg) if self.showing else None
+
+    def confirm(self, shot, cfg, retake=True):
+        return shot if self.sure else None
+
+
+def test_unconfirmed_slide_is_saved_later(tmp_path):
+    screen = Confirming()
+    screen.sure = False
+    recorder = lecture.LectureRecorder(config(tmp_path), "Урок", root=tmp_path, grabber=screen)
+    time.sleep(0.3)
+    recorder.mark()
+    assert recorder.slides == 0 and recorder.sharing  # не подтвердилось — не сохранили ничего
+    screen.showing, screen.sure = False, True
+    wait_for(lambda: not recorder.sharing)
+    recorder.mark()
+    screen.showing = True
+    wait_for(lambda: recorder.slides == 1)  # тот же слайд снова на экране — он не потерялся
+    log = events(recorder.stop())
+    assert [e for e in log if e["type"] == "mark"] == [{"type": "mark", "t": e["t"]} for e in log if e["type"] == "mark"]
+    assert not (recorder.folder / "marks").exists()
+
+
+def test_first_slide_time_when_the_share_started_late(tmp_path, monkeypatch):
+    monkeypatch.setattr(lecture, "FIRST_SLIDE_S", 0.2)
+    screen = Confirming()
+    screen.showing = False
+    recorder = lecture.LectureRecorder(config(tmp_path), "Урок", root=tmp_path, grabber=screen)
+    time.sleep(0.4)
+    screen.showing = True
+    wait_for(lambda: recorder.slides)
+    assert next(e for e in events(recorder.stop()) if e["type"] == "slide")["t"] >= 0.3
 
 
 class OriginScreen(FakeScreen):

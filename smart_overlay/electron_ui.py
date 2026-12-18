@@ -3,7 +3,7 @@
 Python запускает процесс Electron из папки `electron/` рядом с пакетом и управляет его окнами через
 локальное TCP-соединение: строки JSON в обе стороны. На стороне Python у каждого окна — объект с сигналами
 и методами: ElectronAnswer (окно ответа), ElectronStatus (панель инструментов), ElectronSubject (выбор предмета
-записи), ElectronTray, ElectronGlass.
+записи), ElectronCard (карточки «записать пару?» и «слайды не сохраняются»), ElectronTray, ElectronGlass.
 Без Electron программа не запускается — install.bat ставит его через Node.js.
 """
 
@@ -475,6 +475,54 @@ class ElectronSubject(QObject):
         elif message.get("action") == "pick" and (not value or any(i["value"] == value for i in self._message["items"])):
             self.close()
             self.picked.emit(recording, value)
+
+
+class ElectronCard(QObject):
+    """Карточка с кнопками: name="offer" — по центру экрана, "notice" — сверху. Фокус не забирает."""
+
+    clicked = Signal(str)  # value нажатой кнопки
+    dismissed = Signal()  # закрыли крестиком
+
+    def __init__(self, host: ElectronHost, name: str):
+        super().__init__()
+        self._host, self._name = host, name
+        self._message: dict | None = None
+        host.event.connect(self._on_event)
+
+    @property
+    def opened(self) -> bool:
+        return self._message is not None
+
+    def open(self, title: str, text: str, buttons: list[dict], close: str, style_cfg: dict, items: list[dict] = (),
+             at: tuple[int, int] | None = None) -> None:
+        """buttons: [{"value", "label", "primary"}]; items: [{"value", "label", "note", "suggested"}]; at — точка на
+        нужном мониторе, физические пиксели."""
+        self._message = {"type": "card", "action": "open", "name": self._name, "title": title, "text": text,
+                         "buttons": buttons, "items": list(items), "close": close, "at": at,
+                         "style": style_of(style_cfg)}
+        self._host.send(self._message)
+
+    def close(self) -> None:
+        if self._message is not None:
+            self._message = None
+            self._host.send({"type": "card", "action": "close", "name": self._name})
+
+    def resend(self) -> None:
+        if self._message is not None:
+            self._host.send(self._message)
+
+    def _on_event(self, message: dict) -> None:
+        if message.get("type") != "card_action" or message.get("name") != self._name or self._message is None:
+            return
+        value = message.get("value")
+        if value is not None and all(entry["value"] != value for entry in
+                                     [*self._message["buttons"], *self._message["items"]]):
+            return
+        self.close()
+        if value is None:
+            self.dismissed.emit()
+        else:
+            self.clicked.emit(value)
 
 
 class ElectronGlass:

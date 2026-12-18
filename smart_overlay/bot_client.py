@@ -99,6 +99,12 @@ class BotClient:
     def subjects(self) -> dict:
         return self._call("GET", "/subjects")
 
+    def notes(self, known: str = "") -> dict:
+        return self._call("GET", "/notes", params={"known": known} if known else None)
+
+    def note(self, note_id: str) -> dict:
+        return self._call("GET", f"/notes/{quote(note_id)}")
+
     def create(self, start: dict, subject: dict | None) -> str:
         return str(self._call("POST", "/recordings", json={"start": start, "subject": subject}).get("status", ""))
 

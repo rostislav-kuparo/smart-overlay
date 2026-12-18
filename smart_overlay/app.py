@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import (
     answer_bank, app_windows, autojoin, autosetup, autostart, context_files, electron_ui, hardware, lecture, lecture_notes,
-    schedule, subjects,
+    schedule, subjects, teams_ui,
 )
 from .config import (
     INSTANCE_PATH, PROVIDERS, ConfigStore, active_preset, find_preset, preset_name, restart_needed, visible_presets,
@@ -40,6 +40,8 @@ CASCADE_STEP, CASCADE_LIMIT = 28, 8  # открытые окна ответов 
 ELECTRON_RESTARTS = 3  # сколько раз перезапускать упавший Electron, прежде чем сдаться
 MEETING_CHECK_MS = 5000  # как часто смотреть, открыта ли встреча Teams (автостарт записи)
 MEETING_GONE_CHECKS = 2  # встречи нет столько проверок подряд — она закончилась
+MEETING_RECHECK_S = 30  # открыто окно Teams, но это не встреча: переспрашивать не чаще, чем раз в столько секунд
+MEETING_DOUBTS = 3  # столько раз не поняли, встреча ли это, — считаем, что встреча
 SUBJECT_ACCEPT_S = 15  # предмет урока из расписания выбирается сам, если за это время не ответили
 DRAIN_LIMIT_S = 900  # после «Стоп» столько ждём последних фраз: без NVIDIA очередь отстаёт на минуты
 DRAIN_STALL_S = 120  # но если за это время не распозналось ни одной — больше не ждём
@@ -49,6 +51,8 @@ EXIT_DRAIN_S = 60  # а при выходе из программы — не б�
 class Controller(QObject):
     settings_changed = Signal(object, object)  # (было, стало) — из потока веб-сервера в GUI-поток
     telegram_notice = Signal(str)  # отправка лекций в группу остановилась — нужен человек
+    notes_changed = Signal()  # у активного предмета новые конспекты группы
+    meeting_checked = Signal(object, object)  # окно встречи Teams; на ней ли уже человек (None — не понять)
     control_requested = Signal(str, bool)
     hotkeys_enabled = Signal(bool)
     lecture_done = Signal(str, str, bool)  # путь к конспекту (пусто — не вышло), примечание, была ли ошибка
@@ -126,6 +130,14 @@ class Controller(QObject):
         self._lesson_hint = ""  # пресет урока расписания, который сейчас идёт
         self._subject_timer = QTimer(self, singleShot=True, interval=SUBJECT_ACCEPT_S * 1000)
         self._subject_timer.timeout.connect(self._accept_subject)
+        # Карточки поверх экрана: «записать эту пару?» по центру и «слайды не сохраняются» сверху
+        self.offer = electron_ui.ElectronCard(self._electron, "offer")
+        self.offer.clicked.connect(self._on_offer)
+        self.offer.dismissed.connect(lambda: self._on_offer("later"))
+        self.meeting_checked.connect(self._on_meeting_checked)
+        self.notice = electron_ui.ElectronCard(self._electron, "notice")
+        self.notice.clicked.connect(self._on_notice)
+        self.notice.dismissed.connect(lambda: self._on_notice("ok"))
         self.lectures_recovered.connect(
             lambda names: self._tray.showMessage("Smart Overlay", msg("lecture.recovered", names=names)))
         self.lecture_done.connect(self._on_lecture_done)
@@ -166,7 +178,9 @@ class Controller(QObject):
         self.usage = UsageStore()
         self.pipeline = Pipeline(cfg, self.events, self.history, self.usage, self.setup)
         self._update_answers_view(cfg)
-        self.telegram = TelegramLink(self.store, self.settings_changed.emit, on_notice=self.telegram_notice.emit)
+        self.telegram = TelegramLink(self.store, self.settings_changed.emit, on_notice=self.telegram_notice.emit,
+                                     on_notes=self.notes_changed.emit)
+        self.notes_changed.connect(lambda: self.pipeline.reload_context())
         self.telegram_notice.connect(lambda text: self._tray.showMessage("Smart Overlay", text))
         self.server = SettingsServer(
             store=self.store,
@@ -281,11 +295,17 @@ class Controller(QObject):
             for window in self.answers.values():
                 window.apply_style(new["overlay"])
         self.overlay.set_preset(preset_name(new, new["presets"]["active"]))  # могли и переименовать
+        if old["presets"]["active"] != new["presets"]["active"] and not self._choosing_subject:
+            if new["presets"]["active"] or find_preset(new, old["presets"]["active"]) is not None:  # а не удалили его
+                self._record_active(new)
         self._update_toolbar_menus(new)  # пресеты, выбранная модель, ключи, язык — что угодно могло поменяться
         if old["ai"] != new["ai"]:
             self.overlay.set_provider(PROVIDER_NAMES[provider(new)])
         if old["glass"] != new["glass"]:
             self._update_toolbar_glass()
+        if old["presets"]["active"] != new["presets"]["active"] \
+                or old["files"]["group_notes"] != new["files"]["group_notes"]:
+            self.telegram.refresh_notes()
         if old["files"]["enabled"] != new["files"]["enabled"]:
             self.overlay.set_context(new["files"]["enabled"])
         if old["hotkeys"] != new["hotkeys"]:
@@ -427,6 +447,8 @@ class Controller(QObject):
             self.overlay.resend()
             self._tray.resend()
             self.subject.resend()
+            self.offer.resend()
+            self.notice.resend()
             if not self.runtime["overlay_visible"]:
                 self.overlay.setVisible(False)
 
@@ -486,7 +508,7 @@ class Controller(QObject):
     def _on_picked(self, kind: str, value: str) -> None:
         cfg = self.store.get()
         if kind == "preset" and (not value or find_preset(cfg, value) is not None):
-            self._set_setting("presets", "active", value)
+            self._pick_subject(value)
         elif kind == "provider" and value in PROVIDER_NAMES:
             self._set_setting("ai", "provider", value)
 
@@ -495,9 +517,11 @@ class Controller(QObject):
     @Slot(str, str)
     def _start_lesson(self, title: str, preset: str) -> None:
         cfg = self.store.get()
-        if preset != cfg["presets"]["active"] and find_preset(cfg, preset) is not None:
-            self._lesson_preset = cfg["presets"]["active"]
-            self._set_setting("presets", "active", preset)
+        recorder = self._lecture
+        chosen = recorder is not None and recorder.confirmed  # предмет идущей записи человек выбрал сам — не меняем
+        if preset != cfg["presets"]["active"] and not chosen and find_preset(cfg, preset) is not None:
+            self._lesson_preset, self._lesson_active = cfg["presets"]["active"], preset
+            self._activate(preset)
         self.start_lecture("schedule", title, preset)
 
     @Slot(str)
@@ -505,8 +529,8 @@ class Controller(QObject):
         self.stop_lecture(reason)  # конспект прикрепится к предмету записи: он запомнен в ней
         previous, self._lesson_preset = self._lesson_preset, None
         cfg = self.store.get()
-        if previous is not None and (not previous or find_preset(cfg, previous) is not None):
-            self._set_setting("presets", "active", previous)
+        if previous is not None and cfg["presets"]["active"] == self._lesson_active and (not previous or find_preset(cfg, previous) is not None):
+            self._activate(previous)
 
     def _update_autostart(self, cfg: dict) -> None:
         if self._demo:  # задание Планировщика — одно на пользователя: пример без настроек удалил бы настоящее
@@ -591,7 +615,7 @@ class Controller(QObject):
         ids = [""] + [p["id"] for p in visible_presets(cfg)]
         active = cfg["presets"]["active"]
         current = ids.index(active) if active in ids else 0
-        self._set_setting("presets", "active", ids[(current + 1) % len(ids)])
+        self._pick_subject(ids[(current + 1) % len(ids)])
 
     # ---------- то, что не хранится в файле ----------
 
@@ -656,7 +680,7 @@ class Controller(QObject):
             action.setCheckable(True)
             action.setChecked(name == cfg["presets"]["active"])
             action.setActionGroup(group)
-            action.triggered.connect(lambda _checked=False, n=name: self._set_setting("presets", "active", n))
+            action.triggered.connect(lambda _checked=False, n=name: self._pick_subject(n))
         providers = menu.addMenu(msg("tray.provider"))
         group = QActionGroup(providers)
         for name, label in PROVIDERS:
@@ -676,8 +700,6 @@ class Controller(QObject):
         self._add_check(menu, "tray.lecture", self._lecture is not None, lambda _on: self.toggle_lecture())
         if self._lecture is not None:
             menu.addAction(msg("tray.lecture_mark"), self.mark_lecture)
-            if visible_presets(cfg):
-                menu.addAction(msg("tray.subject"), self.choose_subject)
         menu.addAction(msg("tray.lecture_folder"), self.open_lectures_folder)
         self._add_glass_menu(menu, cfg)
         if self.answers:
@@ -806,6 +828,8 @@ class Controller(QObject):
             self._meeting_missing += 1
             if self._meeting_missing >= MEETING_GONE_CHECKS:
                 self._meeting_declined = False
+                self._meeting_doubts, self._meeting_window = 0, None
+                self.offer.close()
                 if self._auto_lecture and self._lecture is not None and self.lessons.current is None:
                     log.info("Встреча Teams закончилась — останавливаю запись конспекта")
                     self.stop_lecture("meeting_ended")
@@ -816,6 +840,82 @@ class Controller(QObject):
                 and self.lessons.current is None):
             log.info("Открыта встреча Teams — начинаю запись конспекта")
             self.start_lecture("auto")
+        else:
+            self._offer_recording()
+
+    # ---------- «записать эту пару?» ----------
+
+    _checking_meeting = False
+    _meeting_window: int | None = None  # окно, про которое уже спрашивали Teams
+    _meeting_doubts = 0
+    _meeting_check_at = 0.0
+
+    def _can_offer(self) -> bool:
+        cfg = self.store.get()
+        return (cfg["lecture"]["offer"] and not cfg["lecture"]["auto_start"] and cfg["whisper"]["role"] != autosetup.RECEIVE
+                and self._lecture is None and not self._meeting_declined and not self._exiting
+                and self.lessons.current is None and not self.offer.opened)
+
+    def _offer_recording(self) -> None:
+        """Открыто окно встречи: в фоне проверить, что человек уже на ней (экран входа и отдельное окно чата не
+        считаются), — и предложить запись."""
+        now = time.monotonic()
+        if not self._can_offer() or self._checking_meeting:
+            return
+        hwnd, _ = lecture.find_meeting_window()
+        if hwnd is None:  # свёрнуто: спросим, когда развернут
+            return
+        if hwnd != self._meeting_window:
+            self._meeting_window, self._meeting_doubts, self._meeting_check_at = hwnd, 0, 0.0
+        if now < self._meeting_check_at:
+            return
+        self._checking_meeting = True
+
+        def check() -> None:
+            joined = None
+            try:
+                joined = teams_ui.in_meeting([c for c in teams_ui.scan() if c.window == hwnd])
+            except Exception:
+                log.debug("Не удалось узнать, идёт ли встреча", exc_info=True)
+            self.meeting_checked.emit(hwnd, joined)
+
+        threading.Thread(target=check, name="meeting-check", daemon=True).start()
+
+    @Slot(object, object)
+    def _on_meeting_checked(self, hwnd: int, joined: bool | None) -> None:
+        self._checking_meeting = False
+        if hwnd != self._meeting_window or not self._meeting_present():
+            return
+        self._meeting_doubts += 1
+        # Каждая проверка — секунда работы PowerShell: чем дольше это не встреча, тем реже спрашиваем
+        self._meeting_check_at = time.monotonic() + min(5 * self._meeting_doubts, MEETING_RECHECK_S)
+        if joined is False or joined is None and self._meeting_doubts < MEETING_DOUBTS or not self._can_offer():
+            return
+        self._show_offer(hwnd)
+
+    def _show_offer(self, hwnd: int) -> None:
+        cfg, meeting = self.store.get(), self._meeting_name()
+        hint = subjects.suggest(cfg, self._meetings, self._lesson_now(cfg), meeting)
+        suggested = hint.preset["id"] if hint.preset else ""
+        items = [{"value": "subject:" + p["id"], "label": p["name"], "suggested": p["id"] == suggested,
+                  "note": msg(f"subject.{hint.source}") if p["id"] == suggested else p["group_name"]}
+                 for p in visible_presets(cfg)]
+        items.sort(key=lambda item: not item["suggested"])
+        buttons = [{"value": "later", "label": msg("offer.later")},
+                   {"value": "subject:", "label": msg("offer.no_subject" if items else "offer.record"),
+                    "primary": not items}]
+        text = msg("offer.pick") if items else msg("offer.no_subjects")
+        self.offer.open(msg("offer.title"), f"{meeting}. {text}" if meeting else text, buttons, msg("offer.later"),
+                        cfg["overlay"], items, lecture.window_center(hwnd))
+
+    @Slot(str)
+    def _on_offer(self, value: str) -> None:
+        if not value.startswith("subject:"):
+            self._meeting_declined = True  # до конца этой встречи больше не спрашиваем
+            return
+        self.start_lecture("manual", subject=value.removeprefix("subject:"))
+        self._auto_lecture = self._lecture is not None  # встреча кончится — запись остановится сама
+        self._meeting_declined = self._lecture is None  # не началась: причина на экране, окно по кругу не показываем
 
     @staticmethod
     def _meeting_name() -> str:
@@ -824,9 +924,11 @@ class Controller(QObject):
         except Exception:
             return ""
 
-    def start_lecture(self, trigger: str = "manual", title: str = "", lesson_preset: str = "") -> None:
+    def start_lecture(self, trigger: str = "manual", title: str = "", lesson_preset: str = "",
+                      subject: str | None = None) -> None:
         """Единственный вход для всех способов начать запись: кнопка, клавиша и трей (manual), встреча Teams (auto),
-        расписание (schedule, с пресетом урока). Запись начинается сразу, предмет спрашивается, когда она уже идёт."""
+        расписание (schedule, с пресетом урока). Запись начинается сразу, предмет спрашивается, когда она уже идёт, —
+        если его не выбрали до начала (subject: id пресета, "" — без предмета)."""
         if self._exiting:  # выход ждёт последних фраз, а клавиши ещё работают
             return
         cfg = self.store.get()
@@ -844,6 +946,9 @@ class Controller(QObject):
         meeting = self._meeting_name()
         self._lesson_hint = lesson_preset or self._lesson_now(cfg)
         hint = subjects.suggest(cfg, self._meetings, self._lesson_hint, meeting)
+        chosen = find_preset(cfg, subject) if subject else None
+        if subject is not None and (chosen is not None or not subject):
+            hint = subjects.Suggestion(chosen, "picked")
         title = title or meeting or (hint.preset["name"] if hint.preset else "") or msg("lecture.default_title")
         try:
             recorder = lecture.LectureRecorder(cfg, title, trigger=trigger, meeting=meeting,
@@ -852,9 +957,15 @@ class Controller(QObject):
             log.exception("Не удалось начать запись урока")
             self._on_status(msg("lecture.failed", error=e), "error")
             return
-        recorder.set_subject(hint.preset, "unconfirmed")
+        picked = hint.source == "picked"
+        recorder.set_subject(hint.preset, "picked" if picked else "unconfirmed")
+        self.offer.close()
         self.telegram.begin(recorder)
         self._lecture = recorder
+        if picked:
+            self._meetings.remember(meeting, subject)
+            self._activate(subject)
+        self.telegram.refresh_notes()
         self._auto_lecture = trigger == "auto"
         self._update_quiet(cfg)
         self._update_answers_view(cfg)
@@ -868,7 +979,8 @@ class Controller(QObject):
             started += ". " + msg("answers.blocked_recording")
         self._on_status(started, "ok")
         self._tray_rebuild.start()
-        self._offer_subject(hint, accept=trigger == "schedule" and hint.source == "schedule")
+        if not picked:
+            self._offer_subject(hint, accept=trigger == "schedule" and hint.source == "schedule")
 
     def _adopt_lecture(self, cfg: dict, lesson_preset: str) -> None:
         """Начался урок по расписанию, а запись уже идёт: дальше ею управляет расписание, предмет — урока."""
@@ -886,6 +998,36 @@ class Controller(QObject):
         self._offer_subject(hint, accept=not confirmed)
 
     # ---------- предмет записи ----------
+    # Предмет записи и предмет быстрых ответов — одно и то же: выбрали один, меняется и другой.
+
+    _choosing_subject = False
+    _lesson_active = ""  # предмет, который включило расписание
+
+    def _activate(self, preset_id: str) -> None:
+        """Отвечать по этому предмету; записи не касается (её предмет уже выбран)."""
+        if self.store.get()["presets"]["active"] == preset_id:
+            return
+        self._choosing_subject = True
+        try:
+            self._set_setting("presets", "active", preset_id)
+        finally:
+            self._choosing_subject = False
+
+    def _pick_subject(self, preset_id: str) -> None:
+        """Предмет выбрали на панели, в трее или клавишей."""
+        self._activate(preset_id)
+        self._record_active(self.store.get())
+
+    def _record_active(self, cfg: dict) -> None:
+        """Предмет сменили, пока идёт запись: он и у записи теперь такой."""
+        recorder, preset_id = self._lecture, cfg["presets"]["active"]
+        if recorder is None or recorder.confirmed and recorder.preset_id == preset_id:
+            return
+        self._subject_timer.stop()
+        self.subject.close()
+        recorder.set_subject(find_preset(cfg, preset_id), "picked")
+        self._meetings.remember(recorder.meeting, preset_id)
+        self._update_lecture_view()
 
     def _lesson_now(self, cfg: dict) -> str:
         """Пресет урока, который сейчас идёт по расписанию, — подсказка, даже если запись начали вручную."""
@@ -936,6 +1078,7 @@ class Controller(QObject):
         agreed = preset is not None and hint is not None and hint.preset is not None and hint.preset["id"] == preset_id
         recorder.set_subject(preset, hint.source if agreed else "picked")
         self._meetings.remember(recorder.meeting, preset_id)
+        self._activate(preset_id)
         self._update_lecture_view()
 
     @Slot()
@@ -947,6 +1090,7 @@ class Controller(QObject):
         self.subject.close()
         if hint.preset is not None and (preset := find_preset(self.store.get(), hint.preset["id"])) is not None:
             recorder.set_subject(preset, hint.source)
+            self._activate(preset["id"])
             self._update_lecture_view()
 
     def _follow_meeting(self) -> None:
@@ -1094,6 +1238,7 @@ class Controller(QObject):
         text = lecture_notes.render_context(notes, summary)
         name = msg("lecture.file_name", date=notes.wall[:16].replace("T", " ").replace(":", "-"))
         entry = context_files.store_upload(name, text.encode("utf-8"))
+        entry["recording"] = notes.recording_id  # по нему узнаём этот урок среди конспектов группы
 
         def add(cfg: dict) -> None:
             target = find_preset(cfg, preset_id)
@@ -1167,10 +1312,41 @@ class Controller(QObject):
             info = msg("toolbar.lecture_info", slides=recorder.slides, marks=recorder.marks)
             if recorder.meeting_hidden:
                 info += msg("toolbar.lecture_hidden")
+            elif not recorder.sharing:
+                info += msg("toolbar.lecture_no_share")
         cfg = self.store.get()
         self.overlay.set_lecture(recorder is not None, text, info, self._answers_on(cfg))
         if recorder is not None:
             self.overlay.set_subject(recorder.subject_name, recorder.confirmed)
+
+        self._update_notice(recorder)
+
+    _notice_kind = ""
+    _notice_closed = ""  # что закрыли крестиком: снова — только когда это кончится и начнётся заново
+
+    def _update_notice(self, recorder: lecture.LectureRecorder | None) -> None:
+        """«Слайды не сохраняются»: Teams свернули во время демонстрации или он на незнакомом языке."""
+        kind = "" if recorder is None else "hidden" if recorder.share_hidden else \
+            "language" if recorder.unknown_language else ""
+        if kind != self._notice_closed:
+            self._notice_closed = ""
+        wanted = "" if self._notice_closed else kind
+        if wanted == self._notice_kind:
+            return
+        self._notice_kind = wanted
+        if not wanted:
+            self.notice.close()
+            return
+        buttons = [{"value": "restore", "label": msg("notice.restore"), "primary": True}] if wanted == "hidden" \
+            else [{"value": "ok", "label": msg("notice.ok")}]
+        self.notice.open(msg("notice.no_slides"), msg(f"notice.{wanted}"), buttons, msg("answer.close"),
+                         self.store.get()["overlay"])
+
+    @Slot(str)
+    def _on_notice(self, value: str) -> None:
+        self._notice_closed, self._notice_kind = self._notice_kind, ""
+        if value == "restore":
+            lecture.restore_meeting()
 
     def open_lectures_folder(self) -> None:
         folder = lecture.lectures_root(self.store.get())

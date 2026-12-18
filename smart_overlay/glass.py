@@ -422,7 +422,7 @@ def _instructions(cfg: dict, pack) -> str:
     text = SYSTEM_PROMPT
     preset = active_preset(cfg)
     if preset and preset.get("context"):
-        text += f"\n\nКонтекст от пользователя (пресет «{preset['name']}»):\n{preset['context']}"
+        text += f"\n\nКонтекст от пользователя (предмет «{preset['name']}»):\n{preset['context']}"
     if pack is not None and pack.whole:
         text += "\n\nК запросу приложены файлы пользователя: " + ", ".join(f"«{f.name}»" for f in pack.whole) + \
                 ". Если задания связаны с ними — опирайся на них."
@@ -457,10 +457,11 @@ def _ask_gemini(cfg: dict, capture: Capture, pack, on_usage: Callable[[Usage], N
 
 
 def _ask_claude(cfg: dict, capture: Capture, pack, on_usage: Callable[[Usage], None]) -> tuple[str, str]:
-    from .claude_client import _client, _file_blocks, _usage
+    from .claude_client import AUTO_MODELS, _client, _file_blocks, _usage
     from .llm import resolve_api_key
 
-    model = cfg["claude"]["answer_model"]
+    # «Авто»: задания на экране решаем самой умной — их сложность заранее не узнать
+    model = AUTO_MODELS["hard"] if cfg["claude"]["auto_model"] else cfg["claude"]["answer_model"]
     location = CLAUDE_LOCATION.format(w=capture.image.width, h=capture.image.height)
     image = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                          "data": base64.standard_b64encode(capture.jpeg).decode("ascii")}}

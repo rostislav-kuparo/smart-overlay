@@ -139,31 +139,38 @@ def _hotkey(key: str, default: str, label: T) -> Field:
 
 
 SCHEMA: tuple[Section, ...] = (
-    Section("presets", T("Пресеты", "Пресети", "Presets"), (
-        Field("active", "", T("Активный пресет", "Активний пресет", "Active preset"), kind="preset_active"),
-        Field("items", [], T("Пресеты", "Пресети", "Presets"), kind="preset_list"),
+    Section("presets", T("Предметы", "Предмети", "Subjects"), (
+        Field("active", "", T("Активный предмет", "Активний предмет", "Active subject"), kind="preset_active"),
+        Field("items", [], T("Предметы", "Предмети", "Subjects"), kind="preset_list"),
     ), description=T(
         "Контекст задачи, который добавляется к каждому запросу: тема, ваша роль, стек, термины — и файлы: конспект, "
-        "методичка, слайды, резюме. Модели проще сориентироваться — ответы точнее и по делу. Переключать пресеты можно "
+        "методичка, слайды, резюме. Модели проще сориентироваться — ответы точнее и по делу. Переключать предметы можно "
         "в «Управлении», в трее и горячей клавишей.",
         "Контекст завдання, який додається до кожного запиту: тема, ваша роль, стек, терміни — і файли: конспект, "
-        "методичка, слайди, резюме. Моделі легше зорієнтуватися — відповіді точніші й по суті. Перемикати пресети "
+        "методичка, слайди, резюме. Моделі легше зорієнтуватися — відповіді точніші й по суті. Перемикати предмети "
         "можна в «Керуванні», у треї та гарячою клавішею.",
         "Task context added to every request: topic, your role, tech stack, terms — plus files: notes, a manual, "
-        "slides, a résumé. It helps the model get oriented, so answers are more precise. Switch presets in Controls, "
+        "slides, a résumé. It helps the model get oriented, so answers are more precise. Switch subjects in Controls, "
         "in the tray menu or with a hotkey.",
     )),
     Section("files", T("Файлы контекста", "Файли контексту", "Context files"), (
         Field("enabled", True, T("Использовать файлы контекста", "Використовувати файли контексту",
                                  "Use context files"),
-              T("Файлы активного пресета (лекции, конспекты). Если выключить, модель отвечает только по разговору, "
+              T("Файлы активного предмета (лекции, конспекты). Если выключить, модель отвечает только по разговору, "
                 "скриншоту и своим знаниям — и каждый вопрос дешевле. Кнопка 📚 есть и на строке состояния.",
-                "Файли активного пресету (лекції, конспекти). Якщо вимкнути, модель відповідає лише за розмовою, "
+                "Файли активного предмета (лекції, конспекти). Якщо вимкнути, модель відповідає лише за розмовою, "
                 "скриншотом і своїми знаннями — і кожне питання дешевше. Кнопка 📚 є й на рядку стану.",
-                "The active preset's files (lectures, notes). When off, the model answers from the conversation, "
+                "The active subject's files (lectures, notes). When off, the model answers from the conversation, "
                 "the screenshot and its own knowledge only — and each question is cheaper. The 📚 button is also on "
                 "the status window."),
               quick=True),
+        Field("group_notes", True, T("Конспекты группы", "Конспекти групи", "Group notes"),
+              T("Конспекты, которые бот опубликовал в группе, в том числе чужие, сами добавляются в контекст ответов по "
+                "этому предмету. Нужна подключённая группа Telegram.",
+                "Конспекти, які бот опублікував у групі, зокрема чужі, самі додаються в контекст відповідей із цього "
+                "предмета. Потрібна підключена група Telegram.",
+                "Notes the bot posted in the group, including other people's, are added to the context of answers for that "
+                "subject. Needs a connected Telegram group.")),
         Field("mode", "auto", T("Как отправлять файлы", "Як надсилати файли", "How files are sent"),
               T("Целиком — модель видит всё, но каждый вопрос стоит дороже. Фрагменты — к вопросу прикладываются "
                 "только подходящие куски текста: в десятки раз дешевле. PDF и картинки всегда уходят целиком.",
@@ -181,11 +188,11 @@ SCHEMA: tuple[Section, ...] = (
               )),
         Field("whole_limit_k", 30, T("Целиком — до, тыс. токенов", "Повністю — до, тис. токенів",
                                      "Whole up to, thousand tokens"),
-              T("В автоматическом режиме: если текстовые файлы пресета больше, по ним ищутся фрагменты. "
+              T("В автоматическом режиме: если текстовые файлы предмета больше, по ним ищутся фрагменты. "
                 "Полуторачасовая лекция — примерно 15–20 тысяч токенов.",
-                "В автоматичному режимі: якщо текстові файли пресету більші, у них шукаються фрагменти. "
+                "В автоматичному режимі: якщо текстові файли предмета більші, у них шукаються фрагменти. "
                 "Півторагодинна лекція — приблизно 15–20 тисяч токенів.",
-                "In automatic mode: if the preset's text files are larger, fragments are searched instead. "
+                "In automatic mode: if the subject's text files are larger, fragments are searched instead. "
                 "A 90-minute lecture is roughly 15–20 thousand tokens."),
               min=5, max=500, step=5),
         Field("fragments_k", 8, T("Фрагментов к вопросу, тыс. токенов", "Фрагментів до питання, тис. токенів",
@@ -217,10 +224,10 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("ai", T("Модель ИИ", "Модель ШІ", "AI model"), (
         Field("provider", "gemini", T("Кто отвечает", "Хто відповідає", "Who answers"),
-              T("Ключ и модели каждого сервиса — в его разделе ниже.",
-                "Ключ і моделі кожного сервісу — у його розділі нижче.",
-                "Each service's key and models are in its own section below."),
-              kind="select", options=PROVIDERS, quick=True),
+              T("Переключается сразу. Ниже — настройки того, кто отвечает сейчас. Быстро сменить можно и на панели.",
+                "Перемикається одразу. Нижче — налаштування того, хто відповідає зараз. Швидко змінити можна й на панелі.",
+                "Switches right away. Below are the settings of the one answering now. The toolbar can switch it too."),
+              kind="select", options=PROVIDERS),
     )),
     Section("gemini", T("Gemini", "Gemini", "Gemini"), (
         Field("api_key", "", T("Ключ API", "Ключ API", "API key"),
@@ -261,6 +268,13 @@ SCHEMA: tuple[Section, ...] = (
                 "Create one at platform.claude.com → API keys (paid per token). Stored only in the settings file on "
                 "this PC. If empty, the ANTHROPIC_API_KEY environment variable is used."),
               kind="secret"),
+        Field("auto_model", True, T("Подбирать модель под вопрос", "Добирати модель під питання", "Pick the model per question"),
+              T("Простой вопрос — Haiku, средний — Sonnet, сложный — Opus. Сложность оценивает та же проверка «это вопрос?», "
+                "лишнего запроса нет. Выключите, чтобы всегда отвечала одна модель.",
+                "Просте питання — Haiku, середнє — Sonnet, складне — Opus. Складність оцінює та сама перевірка «це "
+                "питання?», зайвого запиту немає. Вимкніть, щоб завжди відповідала одна модель.",
+                "Easy questions go to Haiku, medium to Sonnet, hard to Opus. The same “is it a question?” check rates the "
+                "difficulty, so there is no extra request. Turn it off to always use one model.")),
         Field("answer_model", "claude-opus-5-5", T("Модель для ответа", "Модель для відповіді", "Answer model"),
               T("claude-opus-5-5 — самая умная; claude-sonnet-5-5 и claude-haiku-5-5 — быстрее и дешевле.",
                 "claude-opus-5-5 — найрозумніша; claude-sonnet-5-5 і claude-haiku-5-5 — швидші й дешевші.",
@@ -440,9 +454,12 @@ SCHEMA: tuple[Section, ...] = (
     )),
     Section("screenshot", T("Скриншот", "Скриншот", "Screenshot"), (
         Field("enabled", True, T("Прикладывать скриншот", "Додавати скриншот", "Attach a screenshot"),
-              T("Позволяет спрашивать про то, что на экране: код, задачу, таблицу.",
-                "Дає змогу питати про те, що на екрані: код, задачу, таблицю.",
-                "Lets you ask about what's on screen: code, a task, a table."),
+              T("К автоответу — то, что сейчас показывают в Teams; не показывают — без снимка. По кнопке «Спросить» — весь "
+                "экран: код, задача, таблица.",
+                "До автовідповіді — те, що зараз показують у Teams; не показують — без знімка. За кнопкою «Запитати» — увесь "
+                "екран: код, задача, таблиця.",
+                "Automatic answers get what is being shared in Teams, or no picture if nothing is. The Ask button sends the "
+                "whole screen: code, a task, a table."),
               quick=True),
         Field("monitor", 1, T("Монитор", "Монітор", "Monitor"), kind="monitor"),
         Field("max_side", 1600, T("Максимальный размер, px", "Максимальний розмір, px", "Maximum size, px"),
@@ -483,21 +500,23 @@ SCHEMA: tuple[Section, ...] = (
                 "Поки мітки на екрані, Esc не доходить до інших програм.",
                 "While marks are shown, Esc doesn't reach other apps.")),
     ), description=T(
-        "Сервис и пресет — те же, что для обычных ответов. Горячие клавиши — в разделе «Горячие клавиши».",
-        "Сервіс і пресет — ті самі, що для звичайних відповідей. Гарячі клавіші — у розділі «Гарячі клавіші».",
-        "Uses the same service and preset as regular answers. Hotkeys are in the Hotkeys section.",
+        "Сервис и предмет — те же, что для обычных ответов. Горячие клавиши — в разделе «Горячие клавиши».",
+        "Сервіс і предмет — ті самі, що для звичайних відповідей. Гарячі клавіші — у розділі «Гарячі клавіші».",
+        "Uses the same service and subject as regular answers. Hotkeys are in the Hotkeys section.",
     )),
     # ---------- конспект урока (lecture.py, lecture_notes.py) ----------
     Section("lecture", T("Конспект урока", "Конспект уроку", "Lecture notes"), (
         Field("source", "teams", T("Что снимать", "Що знімати", "What to capture"),
-              T("Окно Teams снимается само по себе, даже если поверх открыты другие окна: оверлей, уведомления и ваши окна не попадут в слайды.",
-                "Вікно Teams знімається саме по собі, навіть якщо поверх відкриті інші вікна: оверлей, сповіщення й ваші вікна не потраплять у слайди.",
-                "The Teams window is captured on its own, even when other windows cover it: the overlay, notifications and your windows stay out."),
+              T("Слайды сохраняются, только пока в Teams кто-то показывает экран или презентацию. Другие окна поверх Teams "
+                "в них не попадут, но сворачивать его нельзя.",
+                "Слайди зберігаються, лише поки в Teams хтось показує екран або презентацію. Інші вікна поверх Teams у них "
+                "не потраплять, але згортати його не можна.",
+                "Slides are saved only while someone is sharing a screen or a presentation in Teams. Other windows on top of "
+                "Teams stay out of them, but don't minimize it."),
               kind="select", options=(
-                  ("teams", T("Окно Teams (если не открыто — монитор)", "Вікно Teams (якщо не відкрите — монітор)",
-                              "Teams window (monitor if it isn't open)")),
-                  ("monitor", T("Монитор из раздела «Скриншот»", "Монітор із розділу «Скриншот»",
-                                "Monitor from the Screenshot section")),
+                  ("teams", T("Демонстрацию в Teams", "Демонстрацію в Teams", "The screen share in Teams")),
+                  ("monitor", T("Весь монитор всегда (Zoom, Meet)", "Увесь монітор завжди (Zoom, Meet)",
+                                "The whole monitor, always (Zoom, Meet)")),
               )),
         Field("interval_s", 1.5, T("Сравнивать экран раз в, с", "Порівнювати екран раз на, с", "Compare the screen every, s"),
               min=0.5, max=5.0, step=0.5),
@@ -515,6 +534,13 @@ SCHEMA: tuple[Section, ...] = (
                 "Через кому. Фраза, у якій прозвучала одна з них, виділяється в конспекті.",
                 "Comma-separated. A phrase containing one of them is highlighted in the notes."),
               kind="textarea", save_default=False),
+        Field("offer", True, T("Предлагать запись на встрече", "Пропонувати запис на зустрічі", "Offer to record meetings"),
+              T("Вы зашли на встречу Teams — посреди экрана появится вопрос «Записать эту пару?». Нажали «Не сейчас» — до "
+                "конца встречи больше не спросит.",
+                "Ви зайшли на зустріч Teams — посеред екрана з'явиться питання «Записати цю пару?». Натиснули «Не зараз» — "
+                "до кінця зустрічі більше не спитає.",
+                "When you join a Teams meeting, “Record this class?” appears in the middle of the screen. Choose “Not now” "
+                "and it won't ask again until the meeting ends.")),
         Field("auto_start", False, T("Начинать запись, когда открыта встреча Teams",
                                      "Починати запис, коли відкрита зустріч Teams", "Start recording when a Teams meeting is open"),
               T("Программа сама замечает встречу и пишет конспект с её названием, а когда встреча закрыта — "
@@ -530,19 +556,19 @@ SCHEMA: tuple[Section, ...] = (
                 "Off: no answer windows pop up while the notes are being recorded.")),
         Field("ai_summary", False, T("Выжимка ИИ в конце", "Стислий виклад ШІ наприкінці", "AI summary at the end"),
               T("После урока выбранная модель пишет короткую выжимку: главное, по темам и что велели запомнить. "
-                "Уходит только текст урока, без слайдов и файлов пресета.",
+                "Уходит только текст урока, без слайдов и файлов предмета.",
                 "Після уроку вибрана модель пише короткий виклад: головне, за темами і що наказали запам'ятати. "
-                "Надсилається лише текст уроку, без слайдів і файлів пресету.",
+                "Надсилається лише текст уроку, без слайдів і файлів предмета.",
                 "After the lesson the selected model writes a short summary: key points, by topic and what to "
-                "remember. Only the lesson text is sent, no slides or preset files.")),
-        Field("attach_to_preset", True, T("Прикреплять конспект к пресету", "Прикріплювати конспект до пресету",
-                                          "Attach the notes to the preset"),
-              T("Конспект (выжимка и текст по слайдам) добавляется в файлы пресета, выбранного предметом записи, "
-                "— на следующих занятиях модель отвечает с учётом пройденного.",
-                "Конспект (виклад і текст за слайдами) додається до файлів пресету, вибраного предметом запису, "
-                "— на наступних заняттях модель відповідає з урахуванням пройденого.",
-                "The notes (summary and text by slide) are added to the files of the preset chosen as the recording's "
-                "subject, so in later classes the model answers with what was covered in mind.")),
+                "remember. Only the lesson text is sent, no slides or subject files.")),
+        Field("attach_to_preset", True, T("Прикреплять конспект к предмету", "Прикріплювати конспект до предмета",
+                                          "Attach the notes to the subject"),
+              T("Готовый конспект (выжимка и текст) сам добавляется к предмету записи, и на следующих занятиях модель "
+                "отвечает с учётом пройденного.",
+                "Готовий конспект (виклад і текст) сам додається до предмета запису, і на наступних заняттях модель "
+                "відповідає з урахуванням пройденого.",
+                "The finished notes (summary and text) are added to the recording's subject, so in later classes the model "
+                "answers with what was covered in mind.")),
         Field("open_when_done", True, T("Открыть конспект, когда готов", "Відкрити конспект, коли готовий",
                                         "Open the notes when ready")),
         Field("folder", "", T("Папка для конспектов", "Тека для конспектів", "Notes folder"),
@@ -599,11 +625,11 @@ SCHEMA: tuple[Section, ...] = (
         Field("lessons", [], T("Уроки", "Уроки", "Lessons"), kind="lesson_list"),
     ), description=T(
         "Уроки по дням недели со ссылкой на встречу Teams. Ссылку можно скопировать в Teams: событие в "
-        "календаре → «Копировать ссылку». Пресет урока включается на время встречи — конспект прикрепится к нему.",
+        "календаре → «Копировать ссылку». Предмет урока включается на время встречи — конспект прикрепится к нему.",
         "Уроки за днями тижня з посиланням на зустріч Teams. Посилання можна скопіювати в Teams: подія в "
-        "календарі → «Копіювати посилання». Пресет уроку вмикається на час зустрічі — конспект прикріпиться до нього.",
+        "календарі → «Копіювати посилання». Предмет уроку вмикається на час зустрічі — конспект прикріпиться до нього.",
         "Lessons by weekday with a Teams meeting link. Copy the link in Teams: the calendar event → Copy link. "
-        "The lesson's preset is switched on for the meeting, and the notes are attached to it.",
+        "The lesson's subject is switched on for the meeting, and the notes are attached to it.",
     )),
     # Этот раздел страница рисует сама (renderTelegram): остальное о группе живёт вне настроек — telegram_link.py
     Section("telegram", T("Группа в Telegram", "Група в Telegram", "Telegram group"), (
@@ -744,7 +770,7 @@ SCHEMA: tuple[Section, ...] = (
         _hotkey("pause", "ctrl+alt+p", T("Пауза / продолжить", "Пауза / продовжити", "Pause / resume")),
         _hotkey("move", "ctrl+alt+m", T("Двигать и растягивать окно (вкл / выкл)", "Рухати й розтягувати вікно (увімк / вимк)",
                                         "Move and resize the window (on / off)")),
-        _hotkey("next_preset", "ctrl+alt+n", T("Следующий пресет", "Наступний пресет", "Next preset")),
+        _hotkey("next_preset", "ctrl+alt+n", T("Следующий предмет", "Наступний предмет", "Next subject")),
         _hotkey("switch_provider", "ctrl+alt+c", T("Переключить Gemini ↔ Claude", "Перемкнути Gemini ↔ Claude",
                                                    "Switch Gemini ↔ Claude")),
         _hotkey("scroll_up", "ctrl+alt+up", T("Прокрутить последний ответ вверх", "Прокрутити останню відповідь угору",

@@ -13,7 +13,7 @@ from smart_overlay.context_files import ContextFile
 from smart_overlay.detector import looks_like_question, mentions_name, name_stems
 from smart_overlay.history import HistoryStore
 from smart_overlay.i18n import set_language
-from smart_overlay.llm import ContextPack, Repeat
+from smart_overlay.llm import ContextPack, Question, Repeat
 from smart_overlay.pipeline import Events, LimitReached, Pipeline
 from smart_overlay.retrieval import FragmentIndex
 from smart_overlay.usage import Usage, UsageStore
@@ -253,3 +253,41 @@ def test_context_toggle_drops_files(tmp_path, monkeypatch):
     assert build_pack(cfg).names == ["лекція.txt"]
     cfg["files"]["enabled"] = False
     assert build_pack(cfg).names == []
+
+
+class Auto(Fake):
+    """Claude в режиме «авто»: for_level даёт клиента с моделью под вопрос."""
+    auto = True
+
+    def __init__(self):
+        super().__init__("claude", "claude-opus-5-5")
+        self.levels, self.check_level = [], "easy"
+
+    def check_question(self, transcript):
+        return Question.of(super().check_question(transcript), self.check_level)
+
+    def for_level(self, level):
+        self.levels.append(level)
+        chosen = Fake("claude", {"easy": "claude-haiku-5-5", "hard": "claude-opus-5-5"}.get(level, "claude-sonnet-5-5"))
+        chosen.requests = self.requests
+        return chosen
+
+
+def test_auto_model_is_chosen_by_the_check(pipeline):
+    claude = Auto()
+    pipeline._clients["claude"] = claude
+    pipeline._cfg["detector"].update(early_answer="always", rhetorical_wait_ms=0, check_by="same")
+    shown = []
+    pipeline._events.question.connect(lambda *args: shown.append(args[2]))
+    pipeline._on_candidate(pipeline._remember("Що таке реквізит"), time.monotonic(), None)
+    claude.check_level = "hard"
+    pipeline._on_candidate(pipeline._remember("Чому скасували Січ"), time.monotonic(), None)
+    assert claude.levels == ["easy", "hard"] and len(claude.requests) == 2  # раннего ответа «наугад» нет
+    assert shown == ["claude-haiku-5-5", "claude-opus-5-5"]  # в окне — модель, которая отвечала
+
+
+def test_auto_model_for_a_typed_question(pipeline):
+    claude = Auto()
+    pipeline._clients["claude"] = claude
+    pipeline._answer("Обчисліть інтеграл", kind="manual", grab=False)
+    assert claude.levels == ["hard"]

@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const CHANNELS = new Set(["answer-action", "status-action", "content-height", "status-height",
-  "subject-action", "subject-height"]);
+  "subject-action", "subject-height", "card-action", "card-height"]);
 
 contextBridge.exposeInMainWorld("overlay", {
   onMessage: (handler) => ipcRenderer.on("ui", (_event, message) => handler(message)),

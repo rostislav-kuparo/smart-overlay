@@ -8,6 +8,7 @@
 """
 
 import base64
+import copy
 import logging
 import time
 from collections.abc import Iterator
@@ -31,6 +32,8 @@ CACHE = {"type": "ephemeral", "ttl": "1h"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
 FAST_MODELS = {"claude-opus-5-5"}
+# Режим «авто»: модель по сложности вопроса
+AUTO_MODELS = {"easy": "claude-haiku-5-5", "medium": "claude-sonnet-5-5", "hard": "claude-opus-5-5"}
 
 
 def _client(api_key: str) -> anthropic.Anthropic:
@@ -88,7 +91,8 @@ class ClaudeClient:
         self._on_usage = on_usage or (lambda usage: None)
         answer_instruction, check_instruction = build_instructions(cfg, self._pack)
         self._files = _file_blocks(self._pack.whole)
-        self.answer_model = claude["answer_model"]
+        self.auto = claude["auto_model"]
+        self.answer_model = AUTO_MODELS["hard"] if self.auto else claude["answer_model"]
         self.check_model = claude["check_model"]
         self._check_params = {
             "model": self.check_model,
@@ -103,11 +107,27 @@ class ClaudeClient:
             "system": [{"type": "text", "text": answer_instruction, "cache_control": CACHE}],
             "output_config": {"effort": claude["answer_effort"]},
         }
-        self._fast = claude["fast_mode"] and self.answer_model in FAST_MODELS
+        self._fast_wanted = claude["fast_mode"]
+        self._fast = self._fast_wanted and self.answer_model in FAST_MODELS
+
+    def for_level(self, level: str) -> "ClaudeClient":
+        """Тот же клиент с моделью под сложность вопроса; без режима «авто» — он сам."""
+        model = AUTO_MODELS.get(level, AUTO_MODELS["medium"])
+        if not self.auto or model == self.answer_model:
+            return self
+        client = copy.copy(self)  # соединение, файлы и инструкции общие
+        client.answer_model = model
+        client._answer_params = {**self._answer_params, "model": model}
+        client._fast = self._fast_wanted and model in FAST_MODELS
+        return client
 
     def warm_up(self) -> None:
         """Прогревает кэш инструкций и файлов (запрос без ответа, max_tokens=0) и заодно открывает соединение."""
         started = time.monotonic()
+        if self.auto:  # какая модель понадобится, ещё неизвестно, а кэш у каждой свой: только открываем соединение
+            self._client.models.list(limit=1)
+            log.info("Соединение с Claude открыто за %.2f c", time.monotonic() - started)
+            return
         params = {**self._answer_params, "max_tokens": 0}
         if self._fast:
             params["speed"] = "fast"  # режим скорости тоже входит в ключ кэша

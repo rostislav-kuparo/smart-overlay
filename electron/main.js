@@ -11,6 +11,7 @@ const net = require("net");
 const answers = require("./answers");
 const statusbar = require("./statusbar");
 const subject = require("./subject");
+const card = require("./card");
 const pages = require("./pages");
 const tray = require("./tray");
 const glass = require("./glass");
@@ -53,6 +54,7 @@ function handle(message) {
     case "glass": glass.show(message); break;
     case "chat": statusbar.question(message); break;
     case "subject": subject.handle(message); break;
+    case "card": card.handle(message); break;
     case "quit": app.quit(); break;
     default: log(`неизвестная команда: ${message.type}`);
   }
@@ -93,6 +95,7 @@ app.whenReady().then(() => {
   answers.setup();
   statusbar.setup();
   subject.setup();
+  card.setup();
   if (DEMO) require("./demo").run(handle);
   else connect();
 });

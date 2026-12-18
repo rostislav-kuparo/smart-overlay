@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from smart_overlay import lecture, lecture_upload, subject_sync
+from smart_overlay import context_files, group_notes, llm
 from smart_overlay.bot_client import Account, BotClient, BotError, normalize_server
 from smart_overlay.config import BOT_SERVER, ConfigStore, find_preset, new_preset, visible_presets
 from smart_overlay.i18n import MESSAGES, set_language
@@ -58,6 +59,7 @@ class FakeServer:
         self.subjects = [{"id": "s-1", "name": "Історія", "archived": False}]
         self.status, self.closed, self.post_url = {}, "processing", None
         self.group = "-100"
+        self.notes = []  # конспекты группы: [{id, version, subject_id, started, about, recordings, text}]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1")
@@ -81,6 +83,15 @@ class FakeServer:
             return httpx.Response(200, json={"recording_id": rid, "status": self.status.setdefault(rid, "uploading")})
         if call == "DELETE /me/device" or call.endswith("/heartbeat"):
             return httpx.Response(204)
+        if call == "GET /notes":
+            revision = str(hash(json.dumps(self.notes)))
+            if request.url.params.get("known") == revision:
+                return httpx.Response(200, json={"revision": revision, "same": True})
+            return httpx.Response(200, json={"revision": revision, "notes": [
+                {k: v for k, v in n.items() if k != "text"} for n in self.notes]})
+        if call.startswith("GET /notes/"):
+            found = [n for n in self.notes if n["id"] == path.split("/")[2]]
+            return httpx.Response(200, json=found[0]) if found else error(404, "not_found")
         rid = path.split("/")[2]
         if request.method == "PUT":
             self.files[path.split("/", 3)[3].removeprefix("files/")] = request.content
@@ -102,15 +113,18 @@ def error(status, code, **headers):
 
 
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, monkeypatch):
     """Подключённая программа, отправка включена, поток очереди не запущен: обходы делает тест (step)."""
     set_language("ru")
-    w = SimpleNamespace(server=FakeServer(), changes=[], notices=[], now=1_000_000.0, root=tmp_path)
+    w = SimpleNamespace(server=FakeServer(), changes=[], notices=[], now=1_000_000.0, root=tmp_path, reloads=[])
+    w.notes = group_notes.GroupNotes(tmp_path / "notes")
+    monkeypatch.setattr(group_notes, "_shared", w.notes)
     w.store = ConfigStore(tmp_path / "config.toml")
 
     def program():
         w.link = TelegramLink(w.store, lambda old, new: w.changes.append(new), tmp_path / "telegram.dat",
-                              tmp_path / "queue.json", httpx.MockTransport(w.server), w.notices.append)
+                              tmp_path / "queue.json", httpx.MockTransport(w.server), w.notices.append,
+                              w.notes, lambda: w.reloads.append(1))
         w.link.queue._clock = lambda: w.now
         return w.link
 
@@ -484,13 +498,25 @@ def test_presets_follow_subjects(world):
     assert world.link.state()["suggestions"] == []
 
 
+def test_same_name_is_linked_without_asking(world):
+    mine = new_preset("укр мова", context="мой текст")
+    world.store.update(lambda cfg: cfg["presets"].update(items=[mine, new_preset("Фізика"), new_preset("фізика")],
+                                                         active=mine["id"]))
+    world.server.subjects = subjects("Укр Мова", "Фізика")
+    world.link.sync()
+    items = world.store.get()["presets"]["items"]
+    assert items[0]["subject_id"] == "s-Укр Мова" and items[0]["context"] == "мой текст"
+    assert len(items) == 3 and not items[1].get("subject_id") and not items[2].get("subject_id")
+    assert [o["name"] for o in world.link.state()["suggestions"]] == ["Фізика"]  # подходят двое — решает человек
+
+
 def test_separate_preset_instead_of_similar(world):
-    world.store.update(lambda cfg: cfg["presets"].update(items=[new_preset("Історія")]))
+    world.store.update(lambda cfg: cfg["presets"].update(items=[new_preset("Історія"), new_preset("історія")]))
     world.store.update(lambda cfg: cfg["presets"].update(active=""))
     world.server.subjects = subjects("Історія")
     world.link.sync()
     world.link.action("link", {"subject_id": "s-Історія"})
-    assert [p["name"] for p in visible_presets(world.store.get())] == ["Історія", "Історія (ІС-21)"]
+    assert [p["name"] for p in visible_presets(world.store.get())] == ["Історія", "історія", "Історія (ІС-21)"]
 
 
 def test_renamed_archived_and_hidden(world):
@@ -511,3 +537,105 @@ def test_renamed_archived_and_hidden(world):
     assert [(p["name"], p.get("archived", False), p.get("hidden", False)) for p in items] == [
         ("Історія України", True, False), ("Фізика", False, True)]
     assert items[0]["context"] == "важное"
+
+
+# ---------- конспекты группы ----------
+
+def note(number, subject="s-1", version=1, text="", recordings=()):
+    return {"id": f"n{number}", "version": version, "subject_id": subject, "started": f"2026-12-{number:02}T10:00:00+02:00",
+            "about": f"Лекція {number}", "recordings": list(recordings), "text": text or f"Конспект {number}"}
+
+
+@pytest.fixture
+def notes(world):
+    mine = new_preset("Історія", subject_id="s-1")
+    world.store.update(lambda cfg: cfg["presets"].update(items=[mine], active=mine["id"]))
+    world.server.notes = [note(1), note(2), note(3, "s-чужий")]
+    world.link.sync_notes()
+    return world
+
+
+def texts(world, subject_id="s-1"):
+    return [f.text for f in world.notes.files(subject_id)]
+
+
+def test_notes_come_from_the_server(notes):
+    assert texts(notes) == ["Конспект 2", "Конспект 1"] and notes.reloads == [1]
+    assert not texts(notes, "s-чужий")  # предмета, которого у человека нет, не скачиваем
+    assert notes.server.sent("GET /notes/n3") == 0
+    notes.server.calls.clear()
+    notes.link.sync_notes()
+    assert notes.server.calls == ["GET /notes"] and notes.reloads == [1]  # новостей нет
+
+    notes.server.notes = [note(2, version=2, text="Доповнений")]
+    notes.link.sync_notes()
+    assert texts(notes) == ["Доповнений"] and len(notes.reloads) == 2
+    assert [f.name for f in (notes.root / "notes").glob("*.txt")] == ["n2.txt"]
+    again = group_notes.GroupNotes(notes.root / "notes")  # программу перезапустили
+    assert [f.text for f in again.files("s-1")] == ["Доповнений"]
+    assert notes.link.state()["notes"]["s-1"][0]["about"] == "Лекція 2"
+
+
+def test_new_subject_gets_its_notes_though_the_list_is_the_same(notes):
+    notes.store.update(lambda cfg: cfg["presets"]["items"].append(new_preset("Чужий", subject_id="s-чужий")))
+    notes.link.sync_notes()
+    assert texts(notes, "s-чужий") == ["Конспект 3"] and notes.reloads == [1]  # отвечаем сейчас по другому предмету
+
+
+def test_many_notes_come_in_parts(notes, monkeypatch):
+    monkeypatch.setattr(group_notes, "BATCH", 3)
+    notes.server.notes = [note(n) for n in range(1, 10)]
+    for _ in range(3):
+        notes.link.sync_notes()
+    assert len(texts(notes)) == 9
+
+
+def test_connection_lost_between_notes(notes):
+    notes.server.notes += [note(4), note(5)]
+    notes.server.fail = [("notes/n4", httpx.ConnectError("x"))]
+    notes.link.sync_notes()
+    assert len(texts(notes)) == 3
+    notes.link.sync_notes()
+    assert len(texts(notes)) == 4
+
+
+def test_missing_note_is_not_asked_in_a_loop(notes):
+    notes.server.notes = [note(1), note(2), note(4)]
+    for _ in range(2):
+        notes.server.fail = [("notes/n4", error(404, "not_found"))]
+        notes.link.sync_notes()
+        assert notes.link._notes_at > time.monotonic() + 60
+    notes.link.sync_notes()
+    assert len(texts(notes)) == 3
+
+
+def test_bad_answers_do_not_touch_files(notes):
+    notes.server.notes = [{**note(1), "id": "../../evil"}, {**note(2), "version": "x"}, note(4)]
+    notes.link.sync_notes()
+    assert texts(notes) == ["Конспект 4"] and not (notes.root.parent / "evil.txt").exists()
+
+
+def test_old_server_is_asked_rarely(notes):
+    notes.server.fail = [("GET /notes", error(404, "not_found"))]
+    notes.link.sync_notes()
+    assert len(texts(notes)) == 2 and notes.link._notes_at > time.monotonic() + 3000
+
+
+def test_notes_leave_with_the_group(notes):
+    notes.link.action("unpair", {})
+    assert not texts(notes) and not list((notes.root / "notes").glob("*"))
+
+
+def test_notes_in_the_context_of_answers(notes, monkeypatch):
+    monkeypatch.setattr(context_files, "CONTEXT_DIR", notes.root / "files")
+    own = {**context_files.store_upload("Моя пара.txt", "Своя, вже в групі".encode()), "recording": "rec-1"}
+    other = {**context_files.store_upload("Ще одна.txt", "Своя, в групі немає".encode()), "recording": "rec-2"}
+    notes.server.notes = [note(1, recordings=["rec-1"])]
+    notes.link.sync_notes()
+    notes.store.update(lambda cfg: cfg["presets"]["items"][0].update(files=[own, other]))
+    pack = llm.build_pack(notes.store.get())
+    assert [f.text for f in pack.whole] == ["Своя, в групі немає", "Конспект 1"]
+    notes.store.update(lambda cfg: cfg["files"].update(group_notes=False))
+    assert [f.text for f in llm.build_pack(notes.store.get()).whole] == ["Своя, вже в групі", "Своя, в групі немає"]
+    notes.link.sync_notes()
+    assert not texts(notes)

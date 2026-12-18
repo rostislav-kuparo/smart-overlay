@@ -301,21 +301,5 @@ def test_pick_share():
     assert pick_share(screen)[1] is False  # демонстрация экрана: поля сцены ещё срежет trim_borders
     camera = [window, ["ControlType.Image", "", 5765, 1201, 2871, 1401]]
     assert pick_share(camera) is None  # без демонстрации картинка — это камера, слайдом её не считаем
-
-
-def test_no_monitor_after_the_meeting_closed(monkeypatch):
-    cfg = {"lecture": {"source": "teams"}, "screenshot": {"monitor": 1}}
-    window = {"hwnd": 7}
-    monkeypatch.setattr(lecture, "find_meeting_window", lambda: (window["hwnd"], False))
-    monkeypatch.setattr(lecture, "capture_window", lambda hwnd: Image.new("RGB", (800, 450), "white"))
-    monkeypatch.setattr(lecture, "grab", lambda cfg: lecture.Shot("monitor", lecture.MONITOR))
-    grabber = lecture.MeetingGrabber()
-    monkeypatch.setattr(grabber, "_refresh_share", lambda hwnd: None)
-    assert grabber(cfg).image.size == (800, 450) and grabber(cfg).origin == "teams_window"
-    window["hwnd"] = None
-    try:
-        grabber(cfg)
-        raise AssertionError("снял монитор после конца встречи")
-    except lecture.MeetingHidden:
-        pass
-    assert lecture.MeetingGrabber()(cfg).origin == "monitor"  # встречи не было — монитор, как в настройке
+    for name in ("Freigegebener Inhalt von Anna", "Geteilter Inhalt", "Aktuelle Folie: Folie 2"):
+        assert pick_share([window, ["ControlType.Group", name, 5765, 1300, 2871, 1300]])

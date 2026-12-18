@@ -35,12 +35,11 @@ function render() {
   const lecture = $("lecture");
   lecture.classList.toggle("rec", Boolean(s.lecture));
   lecture.title = s.lecture ? `${t.lecture_stop || ""} (${s.lecture_info || ""})` : t.lecture_start || "";
-  // Пресетов нет — выбирать не из чего, строка не нужна
-  const canPick = Boolean(s.lecture && (s.menus?.preset || []).length > 1);
+  // Выбранный предмет виден в теге выше; строка — только пока его не подтвердили (и есть из чего выбрать)
+  const canPick = Boolean(s.lecture && !s.subject_confirmed && (s.menus?.preset || []).length > 1);
   $("subject").hidden = !canPick || Boolean(s.click_through && !s.move_mode);
   $("subject").classList.toggle("unset", !s.subject_confirmed);
-  const label = s.subject_confirmed ? s.subject ? t.subject_name : t.subject_none
-    : s.subject ? t.subject_confirm : t.subject_unset;
+  const label = s.subject ? t.subject_confirm : t.subject_unset;
   $("subject").textContent = (label || "").replace("{name}", () => s.subject);
   $("subject").title = t.subject || "";
   $("ask").title = t.ask || "";

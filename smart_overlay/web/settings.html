@@ -51,12 +51,6 @@
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint);
          box-shadow: 0 0 0 3px rgba(255, 255, 255, .04); transition: background var(--fast); }
   .spacer { flex: 1; }
-  .switcher { display: inline-flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px;
-              background: var(--sunken); }
-  .switcher button { height: 26px; padding: 0 10px; border: none; border-radius: 7px; background: none; color: var(--muted);
-                     font-size: 12.5px; font-weight: 600; }
-  .switcher button:hover:not(:disabled) { background: var(--raised-2); color: var(--text); }
-  .switcher button.on, .switcher button.on:hover:not(:disabled) { background: var(--accent-2); color: #fff; }
   .spent { flex: none; color: var(--muted); font-size: 12px; white-space: nowrap; }
 
   /* Заголовок окна Electron: панель на месте системной рамки, справа — системные кнопки */
@@ -92,8 +86,6 @@
   .side nav { flex: 1 1 auto; min-height: 0; }
   .side-foot { display: flex; flex: none; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
   .side-foot .status { width: 100%; }
-  .side-foot .switcher { display: flex; }
-  .side-foot .switcher button { flex: 1; }
   .side-foot .spent { padding: 0 4px; font-size: 11.5px; }
 
   /* ---------- кнопки и поля ---------- */
@@ -331,6 +323,8 @@
   .files > button:not(.q) { height: 30px; padding: 0 12px; font-size: 12.5px; }
   .files-hint { width: 100%; margin-top: 2px; color: var(--muted); font-size: 12px; }
   .files-hint.warn { color: var(--warn); }
+  .group-notes summary { cursor: pointer; }
+  .group-notes div { padding: 3px 0 0 14px; }
   .bank { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
   .bank summary { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; list-style: none; }
   .bank summary::-webkit-details-marker { display: none; }
@@ -386,7 +380,6 @@
     <nav id="nav"></nav>
     <div class="side-foot">
       <span class="status"><span class="dot" id="status-dot"></span><span id="status-text">…</span></span>
-      <span class="switcher" id="switcher"></span>
       <span class="spent" id="spent"></span>
     </div>
   </aside>
@@ -544,11 +537,11 @@ const KIND_ICONS = { bool: "toggle-right", int: "sliders-horizontal", float: "sl
 const FIELD_ICONS = {
   "runtime.listening": "ear", "runtime.overlay_visible": "eye", "runtime.move_mode": "move",
   "ai.provider": "bot", "presets.active": "bookmark",
-  "files.enabled": "library", "files.mode": "send", "files.whole_limit_k": "file-stack", "files.fragments_k": "puzzle",
+  "files.enabled": "library", "files.group_notes": "send", "files.mode": "file-text", "files.whole_limit_k": "file-stack", "files.fragments_k": "puzzle",
   "language.interface": "languages", "language.speech": "mic", "language.answer": "message-square-text",
   "gemini.api_key": "key-round", "gemini.answer_model": "brain", "gemini.answer_thinking": "lightbulb",
   "gemini.check_model": "scan-search", "gemini.check_thinking": "lightbulb",
-  "claude.api_key": "key-round", "claude.answer_model": "brain", "claude.answer_effort": "lightbulb",
+  "claude.api_key": "key-round", "claude.auto_model": "wand-sparkles", "claude.answer_model": "brain", "claude.answer_effort": "lightbulb",
   "claude.fast_mode": "rabbit", "claude.check_model": "scan-search", "claude.check_effort": "lightbulb",
   "claude.daily_limit": "wallet",
   "audio.device": "speaker", "audio.vad_threshold": "audio-waveform", "audio.min_silence_ms": "pause",
@@ -577,7 +570,7 @@ const FIELD_ICONS = {
   "schedule.enabled": "calendar-clock", "schedule.join_before_min": "timer", "schedule.record": "book-open",
   "schedule.leave": "power", "schedule.leave_after_min": "hourglass", "schedule.autostart": "zap",
   "schedule.lessons": "list-checks",
-  "lecture.ai_summary": "sparkles", "lecture.auto_start": "zap", "lecture.attach_to_preset": "bookmark", "lecture.open_when_done": "file-text", "lecture.folder": "files",
+  "lecture.ai_summary": "sparkles", "lecture.offer": "message-circle-question", "lecture.auto_start": "zap", "lecture.attach_to_preset": "bookmark", "lecture.open_when_done": "file-text", "lecture.folder": "files",
   "prompts.answer": "message-square-text", "prompts.check": "list-checks",
 };
 // Варианты выбора, которым полагается свой значок (крупные плитки-варианты)
@@ -743,22 +736,12 @@ async function load() {
   animateIn();
 }
 
-function renderSwitcher() {
-  const field = fieldOf("ai", "provider");
-  const hotkey = saved.hotkeys.switch_provider;
-  const node = document.getElementById("switcher");
-  node.title = hotkey ? M.switch_title.replace("{hotkey}", hotkey) : field.label;
-  node.replaceChildren(...field.options.map(([value]) => el("button", {
-    type: "button", class: value === saved.ai.provider ? "on" : "",
-    onclick: () => value !== saved.ai.provider && instant("ai", "provider", value, () => {}),
-  }, meta.keys[value].title)));
-}
-
 function render() {
   hidePop();
   const scroll = window.scrollY;
-  renderSwitcher();
-  const sections = schema.filter((s) => s.key !== "presets" && visibleFields(s).length);
+  // Из разделов Gemini и Claude виден только тот, что отвечает
+  const sections = schema.filter((s) => s.key !== "presets" && visibleFields(s).length
+    && (!(s.key in meta.keys) || s.key === saved.ai.provider));
   const nav = [["control", M.control], ["presets", sectionOf("presets").title], ...sections.map((s) => [s.key, s.title])];
   document.getElementById("nav").replaceChildren(...CATEGORIES.map(([cat, catIcon]) => {
     const items = nav.filter(([key]) => categoryOf(key) === cat);
@@ -1103,12 +1086,7 @@ function hotkeyTile(o, get, set) {
 // ---------- «Управление»: применяется сразу ----------
 
 function renderControls() {
-  const providerField = fieldOf("ai", "provider");
   const provider = saved.ai.provider;
-  const providerTile = choiceTile({ id: "control-provider", icon: FIELD_ICONS["ai.provider"], label: providerField.label,
-    help: providerField.help, options: providerField.options, value: provider, icons: OPTION_ICONS["ai.provider"],
-    wide: true, onpick: (value, undo) => instant("ai", "provider", value, undo) });
-
   const presetField = fieldOf("presets", "active");
   const presetOptions = [["", M.preset_none], ...saved.presets.items.map((p) => [p.id, p.name])];
   const preset = { id: "control-preset", icon: FIELD_ICONS["presets.active"], label: presetField.label,
@@ -1137,7 +1115,7 @@ function renderControls() {
     : null;
   return el("section", { id: "control" },
     sectionHead("control", M.control), el("p", { class: "sec-sub" }, M.control_desc), noKey,
-    el("div", { class: "grid" }, providerTile, presetTile, toggles));
+    el("div", { class: "grid" }, presetTile, toggles));
 }
 
 function sectionHead(key, title, description, ...badges) {
@@ -1231,8 +1209,26 @@ function renderFiles(preset, draw) {
     (search ? M.files_search : M.files_whole).replace("{n}", kTokens(tokens)).replace("{k}", values.files.fragments_k));
   return el("div", { class: "files" }, chips,
     el("button", { type: "button", onclick: () => picker.click() }, icon("upload"), M.files_add), picker,
-    helpButton(M.files_hint), summary,
+    helpButton(M.files_hint), summary, groupNotes(preset),
     unsaved ? el("div", { class: "files-hint warn" }, M.files_save) : null);
+}
+
+// Конспекты группы по этому предмету: приходят сами, в файлах предмета их нет
+function groupNotes(preset) {
+  const node = el("div", { class: "files-hint group-notes", "data-preset": preset.id });
+  fillGroupNotes(node);
+  return node;
+}
+
+function fillGroupNotes(node) {
+  const preset = saved.presets.items.find((p) => p.id === node.dataset.preset);
+  const notes = (preset && preset.subject_id && tg && tg.notes && tg.notes[preset.subject_id]) || [];
+  node.hidden = !notes.length;
+  if (!notes.length) return;
+  const tokens = notes.reduce((sum, n) => sum + n.tokens, 0);
+  node.replaceChildren(el("details", {},
+    el("summary", {}, M.group_notes.replace("{n}", notes.length).replace("{k}", kTokens(tokens))),
+    ...notes.map((n) => el("div", {}, [n.started.slice(0, 10).split("-").reverse().join("."), n.about].filter(Boolean).join(" · ")))));
 }
 
 const kTokens = (n) => (n >= 10000 ? Math.round(n / 1000) : (n / 1000).toFixed(1)).toString();
@@ -1439,6 +1435,7 @@ function showTelegram(reply) {
   const { ok, message, ...state } = reply;
   if (tg && same(tg, state)) return;
   tg = state;
+  document.querySelectorAll(".group-notes").forEach(fillGroupNotes);
   const node = document.getElementById("telegram");
   if (node) drawTelegram(node);
 }
@@ -1559,28 +1556,58 @@ function tgQueue() {
 // ---------- обычные разделы ----------
 
 const visibleFields = (section) => section.fields.filter((f) => !f.quick && f.type !== "hidden");
+// «Это вопрос?» проверяет Gemini, хотя отвечает Claude: нужен и его ключ
+const geminiChecks = () => saved.ai.provider === "claude" && values.detector.check_by === "gemini";
+const keySet = (name) => meta.keys[name].set || meta.keys[name].env;
+// Настройки, от которых сейчас ничего не зависит, не показываем
+const HIDDEN_WHEN = {
+  "claude.answer_model": () => values.claude.auto_model,
+  "claude.check_model": () => geminiChecks() && keySet("gemini"),
+  "claude.check_effort": () => geminiChecks() && keySet("gemini"),
+};
+const REDRAW = { "claude.auto_model": ["claude"], "detector.check_by": ["ai", "claude"] };
+
+function redrawSection(key) {
+  const node = document.getElementById(key);
+  if (!node) return;
+  node.replaceWith(renderSection(sectionOf(key)));
+  applyCategory();
+}
 
 function renderSection(section) {
   const fields = visibleFields(section);
   if (!fields.length) return null;
-  const inUse = section.key in meta.keys && saved.ai.provider === section.key;
   return el("section", { id: section.key },
     sectionHead(section.key, section.title, section.description,
-      inUse ? el("span", { class: "badge accent" }, M.in_use) : null,
       section.restart ? el("span", { class: "badge", title: M.restart_title }, icon("rotate-ccw"), M.restart_badge) : null),
     section.key === "whisper" ? el("div", { class: "inline-row", style: "margin-bottom:12px" },
       el("button", { type: "button", onclick: () => api("/api/setup/open", {}).catch(() => {}) }, icon("refresh-cw"), M.refit),
       el("span", { class: "tg-note" }, M.refit_hint)) : null,
     el("div", { class: "grid" + (section.key === "hotkeys" ? " keys" : "") },
-      fields.map((field) => renderField(section, field))));
+      fields.filter((field) => !HIDDEN_WHEN[`${section.key}.${field.key}`]?.()).map((field) => renderField(section, field)),
+      section.key === "ai" && geminiChecks() ? geminiKeyTile() : null));
+}
+
+function geminiKeyTile() {
+  const field = fieldOf("gemini", "api_key");
+  return secretTile({ id: "gemini.api_key", icon: fieldIcon("gemini", field), label: M.gemini_key, help: M.gemini_key_help,
+    error: errorNode("gemini.api_key") }, "gemini", (value) => { values.gemini.api_key = value; updateDirty(); });
 }
 
 function renderField(section, field) {
   const id = `${section.key}.${field.key}`;
   const get = () => values[section.key][field.key];
-  const set = (value) => { values[section.key][field.key] = value; updateDirty(); };
+  const set = (value) => {
+    values[section.key][field.key] = value;
+    updateDirty();
+    (REDRAW[id] || []).forEach(redrawSection);
+  };
   const o = { id, icon: fieldIcon(section.key, field), label: field.label, help: field.help, error: errorNode(id),
     badge: field.restart && !section.restart ? restartBadge() : null };
+  if (id === "ai.provider") {  // применяется сразу: от него зависит, какие разделы показаны
+    return choiceTile({ ...o, cls: "full", options: field.options, value: saved.ai.provider, icons: OPTION_ICONS[id],
+      wide: true, onpick: (value, undo) => instant("ai", "provider", value, undo) });
+  }
   switch (field.type) {
     case "bool":
       return toggleTile({ ...o, checked: get(), onchange: (e) => set(e.target.checked) });
@@ -1638,7 +1665,8 @@ function secretTile(o, provider, set) {
     result.className = "result";
     result.textContent = M.testing;
     const key = input.value.trim() || null;
-    const reply = await api("/api/test-ai", { provider, api_key: key, model: values[provider].answer_model });
+    const reply = await api("/api/test-ai", { provider, api_key: key,
+      model: provider === "claude" && values.claude.auto_model ? "claude-haiku-5-5" : values[provider].answer_model });
     let message = reply.message;
     if (reply.ok && key) {
       // Рабочий ключ сразу сохраняем — так он не потеряется, даже если забыть нажать «Сохранить»
@@ -1720,7 +1748,7 @@ async function refresh() {
   }
   const edited = diff();
   const focused = document.activeElement && document.activeElement !== document.body;
-  if (focused) {
+  if (focused && settings.values.ai.provider === saved.ai.provider) {
     // Пользователь что-то вводит — не перерисовываем форму, обновляем только базу сравнения и «Управление»
     for (const section of schema) {
       for (const field of section.fields) {
@@ -1738,7 +1766,6 @@ async function refresh() {
     version = settings.version;
     document.getElementById("control").replaceWith(renderControls());
     applyCategory();
-    renderSwitcher();
     updateDirty();
     return;
   }

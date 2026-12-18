@@ -22,14 +22,14 @@ from difflib import SequenceMatcher
 
 from PySide6.QtCore import QObject, Signal
 
-from . import answer_bank, autosetup, hardware, models
+from . import answer_bank, autosetup, hardware, lecture, models
 from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
 from .config import active_preset
 from .detector import looks_like_question, mentions_name, name_stems
 from .history import HistoryStore
 from .i18n import msg
-from .llm import PROVIDER_NAMES, Repeat, make_client, other_provider, provider, resolve_api_key, user_names
-from .screenshot import grab_screen
+from .llm import PROVIDER_NAMES, Repeat, guess_level, make_client, other_provider, provider, resolve_api_key, user_names
+from .screenshot import grab_screen, to_jpeg
 from .transcriber import JOIN_GAP_S, WINDOW_S, Transcriber
 from .usage import Usage, UsageStore, format_cost, format_tokens
 
@@ -242,6 +242,12 @@ class Pipeline:
             with self._clients_lock:
                 self._clients = {}
             self._workers.submit(self._warm_up_ai)
+
+    def reload_context(self) -> None:
+        """Конспекты предмета поменялись — дальше отвечаем с новыми."""
+        with self._clients_lock:
+            self._clients = {}
+        self._workers.submit(self._warm_up_ai)
 
     def drain(self, token: object) -> None:
         """Просит распознать всё, что сказали до этого момента, — и начатую фразу тоже. Не ждёт: когда всё готово,
@@ -644,7 +650,7 @@ class Pipeline:
             self._remember_question(hit.item.question)
             self._answer_from_bank(hit, ended_at, kind="auto", heard=heard, lines=lines, phrase_id=phrase_id)
             return
-        shot = self._shots.submit(self._grab_screenshot)  # снимок делается, пока модель проверяет вопрос
+        shot = self._shots.submit(self._grab_share)  # снимок делается, пока модель проверяет вопрос
         question = heard
         check_ms = None
         record = {"kind": "auto", "heard": heard, "context": lines, "phrase_id": phrase_id}
@@ -660,7 +666,9 @@ class Pipeline:
                 self._log_event(status="error", error=self._ai_error, **record)
                 return
             mode = self._cfg["detector"]["early_answer"]
-            if mode == "always" or (mode == "gemini" and client.provider == "gemini"):
+            # В режиме «авто» модель Claude зависит от сложности вопроса, а её скажет только проверка
+            if not getattr(client, "auto", False) and (
+                    mode == "always" or (mode == "gemini" and client.provider == "gemini")):
                 # Ответ готовится, пока идёт проверка: если это вопрос, первые слова уже в пути
                 early = EarlyAnswer(client, self._build_request(heard, lines), shot)
             checker = self._checker(client)
@@ -713,7 +721,7 @@ class Pipeline:
         self._remember_question(question)
         # Без раннего ответа контекст берём свежий: пока шла проверка, могло прийти продолжение вопроса.
         self._answer(question, ended_at, kind="auto", heard=heard, check_ms=check_ms, phrase_id=phrase_id,
-                     screenshot=shot.result(), grab=False, early=early)
+                     screenshot=shot.result(), grab=False, early=early, level=getattr(question, "level", ""))
 
     def _continuation(self, ended_at: float, heard_at: float | None) -> list[str]:
         """Что сказали сразу после фразы-вопроса. Пусто — после вопроса была пауза (ждут ответа)."""
@@ -775,7 +783,9 @@ class Pipeline:
         early: EarlyAnswer | None = None,
         service: str | None = None,
         typed: bool = False,
+        level: str = "",
     ) -> None:
+        question = str(question) if question else question
         lines = context if context is not None else self._recent_lines()
         # Банк ответов: на вопрос из заранее загруженного списка ответ уже готов. Кнопка «другая модель» (service)
         # — это просьба спросить модель, банк тогда не смотрим.
@@ -809,6 +819,8 @@ class Pipeline:
 
         if screenshot is None and grab:
             screenshot = self._grab_screenshot()
+        if getattr(client, "auto", False):
+            client = client.for_level(level or guess_level(question or heard, screenshot is not None))
         self._asked[answer_id] = {"question": question, "heard": heard, "lines": lines, "screenshot": screenshot}
         while len(self._asked) > REMEMBERED_ANSWERS:
             self._asked.popitem(last=False)
@@ -906,6 +918,18 @@ class Pipeline:
             return grab_screen(shot_cfg["monitor"], shot_cfg["max_side"], shot_cfg["jpeg_quality"])
         except Exception:
             log.exception("Скриншот не удался — спрашиваю без него")
+            return None
+
+    def _grab_share(self) -> bytes | None:
+        """К автоответу — только то, что сейчас показывают в Teams. Ничего не показывают — без снимка."""
+        shot_cfg = self._cfg["screenshot"]
+        if not shot_cfg["enabled"]:
+            return None
+        try:
+            shot = lecture.grab_now(self._cfg)
+            return to_jpeg(shot.image, shot_cfg["max_side"], shot_cfg["jpeg_quality"]) if shot is not None else None
+        except Exception:
+            log.exception("Снимок демонстрации не удался — спрашиваю без него")
             return None
 
     def _build_request(self, question: str | None, lines: list[str]) -> str:

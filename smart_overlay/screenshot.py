@@ -25,7 +25,10 @@ def grab_screen(monitor: int = 1, max_side: int = 1600, quality: int = 80) -> by
     with _MSS() as sct:
         monitors = sct.monitors
         shot = sct.grab(monitors[monitor if 0 <= monitor < len(monitors) else 1])
-    image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+    return to_jpeg(Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX"), max_side, quality)
+
+
+def to_jpeg(image: Image.Image, max_side: int, quality: int) -> bytes:
     image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     image.save(buf, format="JPEG", quality=quality)

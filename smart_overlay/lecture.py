@@ -39,9 +39,12 @@ SLIDE_MAX_SIDE = 1920
 SLIDE_QUALITY = 85
 SIGNATURE_SIZE = (128, 72)  # мельче — не видно дописанного на доске  # с таким уменьшенным серым снимком сравниваются кадры
 TEAMS_PROCESSES = ("ms-teams.exe", "teams.exe")
+FIRST_SLIDE_S = 12
+SHARE_NOW_S = 6  # столько ждём ответа Teams, когда снимок нужен к вопросу
 MIN_WINDOW_SIDE = 300  # меньше — это не окно встречи, а всплывающее уведомление
 
 # Откуда снимок. В группу уходят только share_*: на остальных может оказаться что угодно с экрана пользователя.
+# Окно встречи целиком программа больше не снимает, но в журналах прежних версий такие снимки есть.
 SHARE_EXACT = "share_exact"  # сам слайд из демонстрации
 SHARE_TRIMMED = "share_trimmed"  # область демонстрации, поля срезаны
 TEAMS_WINDOW = "teams_window"  # окно встречи целиком: лица, имена, чат
@@ -346,18 +349,15 @@ def is_meeting_title(title: str) -> bool:
     return bool(section) and section not in MAIN_SECTIONS
 
 
-def find_meeting_window() -> tuple[int | None, bool]:
-    """Окно встречи Teams (самое большое, если их несколько) и свёрнута ли встреча, когда окна нет.
-
-    Компактное окошко, которое Teams показывает при свёрнутой встрече, слишком мало для слайдов — его пропускаем.
-    """
+def _meeting_windows() -> tuple[list[tuple[int, int]], list[int]]:
+    """Окна встреч Teams: открытые (площадь, hwnd) и свёрнутые. Компактное окошко, которое Teams показывает при
+    свёрнутой встрече, слишком мало для слайдов — его пропускаем."""
     user32 = ctypes.windll.user32
     found: list[tuple[int, int]] = []
-    minimized = False
+    minimized: list[int] = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def visit(hwnd, _lparam):
-        nonlocal minimized
         if not user32.IsWindowVisible(hwnd):
             return True
         pid = wt.DWORD()
@@ -365,7 +365,7 @@ def find_meeting_window() -> tuple[int | None, bool]:
         if _process_name(pid.value) not in TEAMS_PROCESSES or not is_meeting_title(_window_title(hwnd)):
             return True
         if user32.IsIconic(hwnd):
-            minimized = True
+            minimized.append(hwnd)
             return True
         rect = _window_rect(hwnd)
         if rect:
@@ -377,38 +377,74 @@ def find_meeting_window() -> tuple[int | None, bool]:
     try:
         user32.EnumWindows(visit, 0)
     except OSError:
-        return None, False
-    return (max(found)[1], False) if found else (None, minimized)
+        return [], []
+    return found, minimized
 
 
-def grab(cfg: dict) -> Shot:
-    """Снимок того, что показывают: окно встречи Teams (если выбрано в настройках), без встречи — монитор.
+def find_meeting_window() -> tuple[int | None, bool]:
+    """Окно встречи Teams (самое большое, если их несколько) и свёрнута ли встреча, когда окна нет."""
+    found, minimized = _meeting_windows()
+    return (max(found)[1], False) if found else (None, bool(minimized))
 
-    Окно встречи снимается само по себе: можно работать в других окнах поверх него — в слайды они не попадут.
-    Встреча свёрнута — MeetingHidden: снимок монитора или главного окна Teams слайдом не был бы.
-    """
-    rect = None
-    if cfg["lecture"]["source"] == "teams":
-        hwnd, minimized = find_meeting_window()
-        if hwnd:
-            image = capture_window(hwnd)
-            if image is not None:
-                return Shot(image, TEAMS_WINDOW, hwnd)
-            # Не вышло — хотя бы то, что видно на экране в границах окна. Поверх может лежать чужое окно, поэтому
-            # это снимок монитора, а не встречи
-            rect = _window_rect(hwnd)
-        elif minimized:
-            raise MeetingHidden
+
+def window_center(hwnd: int) -> tuple[int, int] | None:
+    """Середина окна в физических пикселях — чтобы открыть своё окно на том же мониторе."""
+    rect = _window_rect(hwnd)
+    return ((rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2) if rect else None
+
+
+def restore_meeting() -> bool:
+    """Разворачивает свёрнутое окно встречи. False — такого нет."""
+    _, minimized = _meeting_windows()
+    for hwnd in minimized:
+        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+    return bool(minimized)
+
+
+def _grab_region(region: dict) -> Image.Image:
     with _MSS() as sct:
-        if rect:
-            left, top, right, bottom = rect
-            region = {"left": left, "top": top, "width": right - left, "height": bottom - top}
-        else:
-            monitors = sct.monitors
-            index = cfg["screenshot"]["monitor"]
-            region = monitors[index if 0 <= index < len(monitors) else 1]
         shot = sct.grab(region)
-    return Shot(Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX"), MONITOR)
+    return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+
+
+def grab_monitor(cfg: dict) -> Shot:
+    """Монитор целиком — только если человек сам выбрал «Весь монитор» (встреча не в Teams)."""
+    with _MSS() as sct:
+        monitors = sct.monitors
+    index = cfg["screenshot"]["monitor"]
+    return Shot(_grab_region(monitors[index if 0 <= index < len(monitors) else 1]), MONITOR)
+
+
+def grab_share(hwnd: int, share: tuple) -> Shot | None:
+    """Демонстрация из окна встречи. Окно снимается само по себе: можно работать в других окнах поверх него — в снимок
+    они не попадут."""
+    image, origin = capture_window(hwnd), ""
+    if image is None:
+        # Окно не отдало картинку — берём то же место на экране. Поверх может лежать чужое окно, поэтому это снимок
+        # монитора, и в группу он не уйдёт
+        rect = _window_rect(hwnd)
+        if rect is None:
+            return None
+        left, top, right, bottom = rect
+        image, origin = _grab_region({"left": left, "top": top, "width": right - left, "height": bottom - top}), MONITOR
+    (x0, y0, x1, y1), exact = share
+    w, h = image.size
+    crop = image.crop((round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h)))
+    if not exact:
+        crop = trim_borders(crop)
+    return Shot(crop, origin or (SHARE_EXACT if exact else SHARE_TRIMMED), hwnd, share)
+
+
+def grab_now(cfg: dict) -> Shot | None:
+    """Один снимок того, что показывают прямо сейчас; None — в Teams ничего не демонстрируют. Около секунды."""
+    if cfg["lecture"]["source"] != "teams":
+        return grab_monitor(cfg)
+    from . import teams_ui
+
+    hwnd, _ = find_meeting_window()
+    share = teams_ui.share_bounds(hwnd, SHARE_NOW_S) if hwnd else None
+    return grab_share(hwnd, share) if share else None
 
 
 def save_jpeg(image: Image.Image, path: Path) -> None:
@@ -456,6 +492,7 @@ class LectureRecorder:
         self.slides = 0
         self.marks = 0
         self.meeting_hidden = False  # окно встречи свёрнуто — слайды сейчас не снимаются
+        self.sharing = False  # сейчас что-то показывают
         self._slide_origin = ""
         whisper = cfg["whisper"]
         self._write({
@@ -476,6 +513,15 @@ class LectureRecorder:
     @property
     def elapsed(self) -> float:
         return (self._cut or time.monotonic()) - self._started
+
+    @property
+    def share_hidden(self) -> bool:
+        """Окно встречи свернули во время демонстрации: слайды пропадают."""
+        return bool(getattr(self._grab, "share_hidden", False)) and not self._stop.is_set()
+
+    @property
+    def unknown_language(self) -> bool:
+        return bool(getattr(self._grab, "unknown_language", False))
 
     @property
     def confirmed(self) -> bool:
@@ -544,6 +590,7 @@ class LectureRecorder:
                 shot = self._grab(self._cfg)
                 if shot is not None:
                     shot = self._confirm(shot, retake=False)
+                if shot is not None:  # не показывают — отметка остаётся, просто без снимка
                     (self.folder / MARKS_DIR).mkdir(exist_ok=True)
                     name = f"{MARKS_DIR}/{number:03d}.jpg"
                     save_jpeg(shot.image, self.folder / name)
@@ -577,13 +624,14 @@ class LectureRecorder:
 
     # ---------- слайды ----------
 
-    def _confirm(self, shot: Shot, retake: bool = True) -> Shot:
+    def _confirm(self, shot: Shot, retake: bool = True) -> Shot | None:
         confirm = getattr(self._grab, "confirm", None)
-        return confirm(shot, self._cfg, retake) if confirm is not None and is_share(shot.origin) else shot
+        return confirm(shot, self._cfg, retake) if confirm is not None else shot
 
     def _run(self) -> None:
         interval = self._cfg["lecture"]["interval_s"]
         first_seen = None  # когда картинка начала меняться: время слайда — момент смены, а не момент сохранения
+        pending = None  # слайд замечен, но снимок не подтвердился: сохраним, когда снова увидим
         while not self._stop.wait(interval):
             moment = time.monotonic()
             try:
@@ -591,20 +639,25 @@ class LectureRecorder:
             except MeetingHidden:
                 if not self.meeting_hidden:
                     log.info("Конспект: окно встречи свёрнуто или закрыто — слайды не снимаются")
-                self.meeting_hidden = True
+                self.meeting_hidden, self.sharing = True, False
                 continue
             except Exception:
                 log.exception("Конспект: снимок экрана не удался")
                 continue
-            self.meeting_hidden = False
+            self.meeting_hidden, self.sharing = False, shot is not None
             if shot is None:
                 continue
             result = self._detector.feed(signature(shot.image))
+            settled = result is not None or self._detector.stable >= SlideDetector.STABLE_FRAMES
+            if result is None or pending == "new":
+                result = pending if settled else None
             if self._detector.stable == 0 and first_seen is None:
                 first_seen = moment
             try:
-                if result is not None:
-                    shot = self._confirm(shot)
+                confirmed = self._confirm(shot) if result is not None else None
+                pending = result if result is not None and confirmed is None else pending if not settled else None
+                if confirmed is not None:
+                    shot = confirmed
                     # Файл слайда не меняет происхождения: снимок окна или монитора никогда не ложится поверх
                     # снимка демонстрации (и наоборот) — иначе чужое ушло бы в группу под видом слайда
                     if result == "new" or not self.slides or is_share(shot.origin) != is_share(self._slide_origin):
@@ -613,12 +666,12 @@ class LectureRecorder:
                         self._update_slide(shot)
             except Exception:
                 log.exception("Конспект: не удалось сохранить слайд")
-            if result is not None or self._detector.stable >= SlideDetector.STABLE_FRAMES:
+            if settled and pending is None:
                 first_seen = None
 
     def _save_slide(self, shot: Shot, moment: float) -> None:
-        if not self.slides:
-            moment = self._started  # первый слайд уже был на экране, когда запись началась
+        if not self.slides and moment - self._started < FIRST_SLIDE_S:
+            moment = self._started  # уже был на экране, когда запись началась: столько ушло на поиск демонстрации
         self.slides += 1
         self._slide_origin = shot.origin
         name = f"{SLIDES_DIR}/{self.slides:03d}.jpg"
@@ -737,66 +790,66 @@ def trim_borders(image: Image.Image) -> Image.Image:
 
 
 class MeetingGrabber:
-    """Снимки для конспекта: только область демонстрации из окна встречи Teams.
+    """Снимки для конспекта: только демонстрация из окна встречи Teams. Не показывают — None, снимка нет.
 
     Где в окне демонстрация, говорит сам Teams (UI Automation, teams_ui.share_bounds); спрашиваем в фоне раз в
-    SHARE_REFRESH_S — это секунда PowerShell, а снимок нужен каждые полторы. Пока ответа нет — окно целиком.
-    Встреча закрылась — MeetingHidden: снимать вместо неё монитор (а на нём — ваши окна) незачем.
+    SHARE_REFRESH_S (пока её нет — чаще, чтобы не пропустить начало): это секунда PowerShell, а снимок нужен каждые
+    полторы. Окно свёрнуто или встреча закрылась — MeetingHidden.
     """
 
     SHARE_REFRESH_S = 15
+    SHARE_SEARCH_S = 6
+    LANGUAGE_CHECK_S = 45  # столько не видно демонстрации — проверяем, понимаем ли мы вообще язык этого Teams
     SHARE_TOLERANCE = 0.005  # на столько долей окна может отличаться та же самая область
 
     def __init__(self):
-        self._seen_meeting = False
         self._share: tuple[int, tuple | None] | None = None  # (hwnd, (доли окна, точно ли слайд))
         self._share_at = 0.0
         self._refreshing = threading.Event()
+        self._searching_since: float | None = None
+        self._language_checked = False
+        self.unknown_language = False  # Teams на языке, которого программа не знает: демонстрацию не узнать
+        self.share_hidden = False  # окно свернули, пока в нём показывали
 
-    def __call__(self, cfg: dict) -> Shot:
+    def __call__(self, cfg: dict) -> Shot | None:
         if cfg["lecture"]["source"] != "teams":
-            return grab(cfg)
+            return grab_monitor(cfg)
         hwnd, minimized = find_meeting_window()
         if not hwnd:
-            if minimized or self._seen_meeting:
-                raise MeetingHidden
-            return grab(cfg)  # встречи ещё не было — монитор, как в настройке «если не открыто — монитор»
-        self._seen_meeting = True
-        image = capture_window(hwnd)
-        if image is None:
-            return grab(cfg)
+            # Последнее, что мы видели в этом окне, — демонстрация: значит, слайды сейчас пропадают
+            self.share_hidden = minimized and self._share is not None and self._share[1] is not None
+            if not minimized:
+                self._share = None
+            raise MeetingHidden
+        self.share_hidden = False
         self._refresh_share(hwnd)
         share = self._share[1] if self._share and self._share[0] == hwnd else None
-        if share is None:
-            return Shot(image, TEAMS_WINDOW, hwnd)
-        (x0, y0, x1, y1), exact = share
-        w, h = image.size
-        crop = image.crop((round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h)))
-        return Shot(crop, SHARE_EXACT, hwnd, share) if exact else Shot(trim_borders(crop), SHARE_TRIMMED, hwnd, share)
+        return grab_share(hwnd, share) if share is not None else None
 
-    def confirm(self, shot: Shot, cfg: dict, retake: bool = True) -> Shot:
+    def confirm(self, shot: Shot, cfg: dict, retake: bool = True) -> Shot | None:
         """Проверяет, что на снимке правда демонстрация: область, по которой он вырезан, могла устареть на
         SHARE_REFRESH_S — демонстрацию закончили, а на её месте уже лица. Спрашивает Teams ещё раз (около секунды):
-        область та же — она была такой и в момент снимка. Сдвинулась — переснимает. Не подтвердилось — teams_window.
+        область та же — она была такой и в момент снимка. Сдвинулась — переснимает. Не подтвердилось — None.
         """
+        if shot.share is None:  # монитор, выбранный человеком: подтверждать нечего
+            return shot
         for last in (not retake, True):
             try:
                 share = self._ask_share(shot.hwnd)
             except Exception:
                 log.debug("Не удалось перепроверить область демонстрации", exc_info=True)
-                break
+                return None
             if self._same_share(share, shot.share):
                 return shot
             if last:
-                break
+                return None
             try:
-                again = self(cfg)
+                shot = self(cfg)
             except MeetingHidden:
-                break
-            if not is_share(again.origin):
-                return again if again.origin == TEAMS_WINDOW else shot._replace(origin=TEAMS_WINDOW)
-            shot = again
-        return shot._replace(origin=TEAMS_WINDOW)
+                return None
+            if shot is None:
+                return None
+        return None
 
     def _same_share(self, a: tuple | None, b: tuple | None) -> bool:
         return (a is not None and b is not None and a[1] == b[1]
@@ -813,23 +866,41 @@ class MeetingGrabber:
         finally:
             self._share_at = time.monotonic()
         self._share = (hwnd, share)
+        if share is not None:
+            self._searching_since, self._language_checked, self.unknown_language = None, False, False
         return share
 
     def _refresh_share(self, hwnd: int) -> None:
-        stale = not self._share or self._share[0] != hwnd or time.monotonic() - self._share_at > self.SHARE_REFRESH_S
+        pause = self.SHARE_REFRESH_S if self._share and self._share[1] else self.SHARE_SEARCH_S
+        stale = not self._share or self._share[0] != hwnd or time.monotonic() - self._share_at > pause
         if not stale or self._refreshing.is_set():
             return
         self._refreshing.set()
 
         def ask() -> None:
             try:
-                self._ask_share(hwnd)
+                if self._ask_share(hwnd) is None:
+                    self._check_language(hwnd)
             except Exception:
                 log.debug("Не удалось узнать область демонстрации", exc_info=True)
             finally:
                 self._refreshing.clear()
 
         threading.Thread(target=ask, name="teams-share", daemon=True).start()
+
+    def _check_language(self, hwnd: int) -> None:
+        """Один раз за поиск: если в окне нет ни одной знакомой кнопки, дело в языке, а не в том, что не показывают."""
+        from . import teams_ui
+
+        now = time.monotonic()
+        if self._searching_since is None:
+            self._searching_since = now
+        if self._language_checked or now - self._searching_since < self.LANGUAGE_CHECK_S:
+            return
+        self._language_checked = True
+        self.unknown_language = teams_ui.unknown_language(hwnd)
+        if self.unknown_language:
+            log.warning("Teams на незнакомом языке — демонстрацию не узнать, слайдов не будет")
 
 
 def meeting_name() -> str:

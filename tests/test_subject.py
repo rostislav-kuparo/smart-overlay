@@ -82,6 +82,12 @@ def ctl(qapp, tmp_path, monkeypatch):  # noqa: F811
     c._subject_timer = QTimer(c, singleShot=True, interval=60)
     c._subject_timer.timeout.connect(c._accept_subject)
     c.subject.dismissed.connect(lambda _: c._subject_timer.stop())
+    c.offer, c.notice = electron_ui.ElectronCard(c.host, "offer"), electron_ui.ElectronCard(c.host, "notice")
+    c.offer.clicked.connect(c._on_offer)
+    c.offer.dismissed.connect(lambda: c._on_offer("later"))
+    c.notice.clicked.connect(c._on_notice)
+    c.notice.dismissed.connect(lambda: c._on_notice("ok"))
+    c.meeting_checked.connect(c._on_meeting_checked)
     c.done = []
     c.lecture_done.connect(lambda *args: c.done.append(args))
     c.settings_changed.connect(c._apply)
@@ -341,3 +347,184 @@ def test_restart_resumes_listening(ctl, monkeypatch):
     ctl._apply(*changed(ctl, "whisper", "model", "small"))
     assert "stop" in names(before) and ctl.pipeline is not before and "start" in names(ctl.pipeline)
     assert ctl.runtime["listening"] is True
+
+
+# ---------- предмет записи = предмет ответов ----------
+
+def active(ctl) -> str:
+    return ctl.store.get()["presets"]["active"]
+
+
+def test_subject_of_the_recording_becomes_active(ctl, qapp):  # noqa: F811
+    ctl.start_lecture()
+    answer(ctl, ctl.physics["id"])
+    assert active(ctl) == ctl.physics["id"] and subject(ctl) == ("Фізика", "picked")
+
+
+def test_switching_subject_changes_the_recording(ctl, qapp):  # noqa: F811
+    ctl.start_lecture()
+    ctl._on_picked("preset", ctl.maths["id"])  # панель и трей
+    assert subject(ctl) == ("Матан", "picked") and window(ctl) is None  # спрашивать больше не о чем
+    ctl.next_preset() if hasattr(ctl, "next_preset") else ctl._next_preset()
+    assert subject(ctl)[0] == "Укр Мова" and active(ctl) == ctl.ukrainian["id"]
+
+
+def test_picking_the_same_subject_confirms_it(ctl, qapp):  # noqa: F811
+    ctl.start_lecture()
+    assert not ctl._lecture.confirmed
+    ctl._on_picked("preset", ctl.ukrainian["id"])
+    assert ctl._lecture.confirmed and subject(ctl) == ("Укр Мова", "picked")
+
+
+def test_lesson_returns_the_previous_subject(ctl, qapp):  # noqa: F811
+    ctl._start_lesson("Пара", ctl.physics["id"])
+    assert active(ctl) == ctl.physics["id"]
+    ctl._stop_lesson("schedule")
+    assert active(ctl) == ctl.ukrainian["id"]
+
+
+def test_lesson_keeps_the_subject_chosen_during_it(ctl, qapp):  # noqa: F811
+    ctl._start_lesson("Пара", ctl.physics["id"])
+    ctl._on_picked("preset", ctl.maths["id"])
+    ctl._stop_lesson("schedule")
+    assert active(ctl) == ctl.maths["id"]
+
+
+# ---------- «записать эту пару?» ----------
+
+def card(ctl, name) -> dict | None:
+    last = [m for m in ctl.host.sent if m["type"] == "card" and m["name"] == name]
+    return last[-1] if last and last[-1]["action"] == "open" else None
+
+
+def press(ctl, name, value) -> None:
+    ctl.host.event.emit({"type": "card_action", "name": name, "value": value})
+
+
+@pytest.fixture
+def teams(ctl, qapp, monkeypatch):  # noqa: F811
+    """Окно встречи Teams: present — открыто ли, joined — что ответила проверка."""
+    t = SimpleNamespace(present=True, joined=True, checks=0)
+
+    def in_meeting(_controls):
+        t.checks += 1
+        return t.joined
+
+    monkeypatch.setattr(lecture, "find_meeting_window", lambda: (77, "Лекція") if t.present else (None, ""))
+    monkeypatch.setattr(lecture, "window_center", lambda hwnd: (100, 100))
+    monkeypatch.setattr(app_module.teams_ui, "scan", lambda: [])
+    monkeypatch.setattr(app_module.teams_ui, "in_meeting", in_meeting)
+    monkeypatch.setattr(Controller, "_meeting_present", lambda self: t.present)
+
+    def look():
+        ctl._meeting_check_at = 0.0
+        ctl._watch_meeting()
+        spin(qapp, lambda: not ctl._checking_meeting)
+
+    t.look = look
+    return t
+
+
+def test_offer_starts_the_recording_with_the_subject(ctl, teams):
+    teams.look()
+    offer = card(ctl, "offer")
+    assert offer["title"] == "Записать эту пару?" and offer["at"]
+    assert {i["label"] for i in offer["items"]} == {"Матан", "Укр Мова", "Фізика"}  # спрятанный не показан
+    press(ctl, "offer", "subject:" + ctl.physics["id"])
+    assert subject(ctl) == ("Фізика", "picked") and active(ctl) == ctl.physics["id"]
+    assert window(ctl) is None and card(ctl, "offer") is None  # второй раз предмет не спрашиваем
+    teams.present = False
+    for _ in range(app_module.MEETING_GONE_CHECKS):
+        ctl._watch_meeting()
+    assert ctl._lecture is None  # встреча кончилась — запись тоже
+
+
+def test_offer_without_a_subject(ctl, teams):
+    teams.look()
+    press(ctl, "offer", "subject:")
+    assert ctl._lecture.confirmed and ctl._lecture.preset_id == "" and active(ctl) == ""
+
+
+@pytest.mark.parametrize("value", ["later", None])
+def test_offer_declined_until_the_meeting_ends(ctl, teams, value):
+    teams.look()
+    press(ctl, "offer", value)
+    teams.look()
+    assert ctl._lecture is None and card(ctl, "offer") is None
+    teams.present = False
+    for _ in range(app_module.MEETING_GONE_CHECKS):
+        ctl._watch_meeting()
+    teams.present = True
+    teams.look()
+    assert card(ctl, "offer")
+
+
+def test_no_offer_again_after_stop(ctl, teams):
+    teams.look()
+    press(ctl, "offer", "subject:" + ctl.maths["id"])
+    ctl.toggle_lecture()
+    teams.look()
+    assert ctl._lecture is None and card(ctl, "offer") is None
+
+
+def test_no_offer_before_joining(ctl, teams):
+    teams.joined = False
+    for _ in range(5):
+        teams.look()
+    assert card(ctl, "offer") is None
+    teams.joined = True
+    teams.look()
+    assert card(ctl, "offer")
+
+
+def test_offer_when_teams_tells_nothing(ctl, teams):
+    teams.joined = None
+    teams.look()
+    assert card(ctl, "offer") is None
+    for _ in range(app_module.MEETING_DOUBTS):
+        teams.look()
+    assert card(ctl, "offer")
+
+
+def test_offer_goes_away_with_the_meeting(ctl, teams):
+    teams.look()
+    teams.present = False
+    for _ in range(app_module.MEETING_GONE_CHECKS):
+        ctl._watch_meeting()
+    assert card(ctl, "offer") is None
+
+
+@pytest.mark.parametrize("section, key, value", [("lecture", "offer", False), ("whisper", "role", "receive")])
+def test_no_offer_when_not_needed(ctl, teams, section, key, value):
+    ctl.store.update(lambda cfg: cfg[section].update({key: value}))
+    teams.look()
+    assert card(ctl, "offer") is None and teams.checks == 0
+
+
+# ---------- «слайды не сохраняются» ----------
+
+def test_notice_about_minimized_teams(ctl, qapp, monkeypatch):  # noqa: F811
+    state = SimpleNamespace(hidden=True, language=False)
+    monkeypatch.setattr(lecture.LectureRecorder, "share_hidden", property(lambda self: state.hidden))
+    monkeypatch.setattr(lecture.LectureRecorder, "unknown_language", property(lambda self: state.language))
+    restored = []
+    monkeypatch.setattr(lecture, "restore_meeting", lambda: restored.append(1))
+    ctl.start_lecture()
+    ctl._update_lecture_view()
+    assert "свёрнуто" in card(ctl, "notice")["text"]
+    press(ctl, "notice", "restore")
+    ctl._update_lecture_view()
+    assert restored and card(ctl, "notice") is None  # окно ещё разворачивается — второй раз не показываем
+    state.hidden = False
+    ctl._update_lecture_view()
+    state.hidden = True
+    ctl._update_lecture_view()
+    assert card(ctl, "notice")  # свернули снова
+    state.hidden = False
+    ctl._update_lecture_view()
+    assert card(ctl, "notice") is None  # развернули сами — исчезло
+    state.language = True
+    ctl._update_lecture_view()
+    assert "на языке" in card(ctl, "notice")["text"]
+    ctl.stop_lecture()
+    assert card(ctl, "notice") is None

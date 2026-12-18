@@ -11,7 +11,7 @@ from smart_overlay import context_files
 from smart_overlay.claude_client import ClaudeClient
 from smart_overlay.config import DEFAULTS
 from smart_overlay.i18n import set_language
-from smart_overlay.llm import make_client
+from smart_overlay.llm import guess_level, make_client
 
 MESSAGE = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
            "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
@@ -22,6 +22,10 @@ def _sse(event: str, data: dict) -> bytes:
 
 
 class FakeAnthropic(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append((self.path, dict(self.headers), None))
+        self._json(200, {"data": [], "has_more": False, "first_id": None, "last_id": None})
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append((self.path, dict(self.headers), body))
@@ -49,7 +53,8 @@ class FakeAnthropic(BaseHTTPRequestHandler):
             return None
         if body["max_tokens"] == 0:
             return self._json(200, {**MESSAGE, "stop_reason": "max_tokens"})
-        check = {"is_question": True, "question": "Что такое GIL в Python?", "repeats_recent": False}
+        check = {"is_question": True, "question": "Что такое GIL в Python?", "repeats_recent": False,
+                 "difficulty": self.server.difficulty}
         return self._json(200, {**MESSAGE, "content": [{"type": "text", "text": json.dumps(check, ensure_ascii=False)}]})
 
     def _json(self, code, data, headers=None):
@@ -73,6 +78,7 @@ def server(monkeypatch, tmp_path):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeAnthropic)
     httpd.daemon_threads = True
     httpd.requests, httpd.fast_limited, httpd.stop_reason = [], False, "end_turn"
+    httpd.difficulty = "easy"
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{httpd.server_address[1]}")
     yield httpd
@@ -90,6 +96,7 @@ def cfg():
 def test_warm_up_check_and_answer_requests(server, cfg):
     notes = context_files.store_upload("конспект.txt", "GIL — глобальная блокировка".encode())
     cfg["presets"] = {"active": "Пара", "items": [{"id": "Пара", "name": "Пара", "context": "курс Python", "files": [notes]}]}
+    cfg["claude"]["auto_model"] = False
     client = make_client(cfg)
     assert isinstance(client, ClaudeClient)
 
@@ -128,7 +135,46 @@ def test_refusal_is_reported(server, cfg):
 
 
 def test_fast_mode_only_for_opus(server, cfg):
-    cfg["claude"]["answer_model"] = "claude-haiku-5-5"
+    cfg["claude"].update(answer_model="claude-haiku-5-5", auto_model=False)
     list(make_client(cfg).answer("вопрос", None))
     (_, headers, body), = server.requests
     assert "speed" not in body and "fallbacks" not in body  # у Haiku нет ни быстрого режима, ни подмены модели
+
+
+# ---------- «авто»: модель по сложности ----------
+
+@pytest.mark.parametrize("level, model, fast, fallbacks", [
+    ("easy", "claude-haiku-5-5", False, False), ("medium", "claude-sonnet-5-5", False, True),
+    ("hard", "claude-opus-5-5", True, True), ("?", "claude-sonnet-5-5", False, True)])
+def test_auto_model_by_level(server, cfg, level, model, fast, fallbacks):
+    client = make_client(cfg)
+    chosen = client.for_level(level)
+    list(chosen.answer("вопрос", None))
+    body = server.requests[-1][2]
+    assert body["model"] == chosen.answer_model == model
+    assert (body.get("speed") == "fast") is fast and ("fallbacks" in body) is fallbacks
+    assert client.answer_model == "claude-opus-5-5"  # общий клиент не меняется
+
+
+def test_check_tells_the_level_and_warm_up_costs_nothing(server, cfg):
+    client = make_client(cfg)
+    client.warm_up()
+    assert [body for _, _, body in server.requests] == [None]  # только соединение, без платных запросов
+    question = client.check_question(">>> Что такое GIL")
+    assert question == "Что такое GIL в Python?" and question.level == "easy"
+
+
+def test_one_model_when_auto_is_off(server, cfg):
+    cfg["claude"].update(auto_model=False, answer_model="claude-sonnet-5-5")
+    client = make_client(cfg)
+    assert client.for_level("easy") is client and client.answer_model == "claude-sonnet-5-5"
+
+
+@pytest.mark.parametrize("question, screenshot, level", [
+    ("Що таке реквізит?", False, "easy"), ("А кто написал «Кобзаря»?", False, "easy"), ("When did WWII end?", False, "easy"),
+    ("Обчисліть інтеграл від x²", False, "hard"), ("Доведіть, що √2 ірраціональне", False, "hard"),
+    ("Что такое матрица и как найти её определитель?", False, "hard"), ("Реши уравнение x + 2 = 5", False, "hard"),
+    ("Чому скасували Січ і які були наслідки?", False, "medium"), ("Чем отличается стек от очереди?", False, "medium"),
+    (None, True, "hard"), (None, False, "medium"), ("", True, "hard")])
+def test_level_without_a_check(question, screenshot, level):
+    assert guess_level(question, screenshot) == level

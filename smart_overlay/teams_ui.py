@@ -2,7 +2,7 @@
 
 UI Automation берётся из .NET, который есть в каждой Windows, через PowerShell — без лишних библиотек Python.
 Ищем только в окне встречи (не в главном окне Teams) и только по точным названиям кнопок на русском,
-украинском и английском. Если подходящей кнопки нет — ничего не нажимаем: лучше попросить человека,
+украинском, английском и немецком. Если подходящей кнопки нет — ничего не нажимаем: лучше попросить человека,
 чем нажать не то.
 """
 
@@ -79,9 +79,10 @@ ConvertTo-Json -Compress -Depth 3 -InputObject $out
 """
 # Подписи областей демонстрации (видел в Teams): экран — «Общий контент от пользователя …»,
 # PowerPoint — «Представление общего содержимого» и внутри «Текущий слайд: слайд 2» с картинкой слайда
-SHARE_RE = re.compile(r"общ\w* (контент|содержим)|спільн\w* (вміст|контент)|shared content|content (shared|from|by)", re.I)
-SLIDE_RE = re.compile(r"(текущий|поточний|current) слайд|current slide", re.I)
-SHARE_PATTERN = "общ|спільн|shared|content|слайд|slide"  # грубый отбор в PowerShell, точный — в Python
+SHARE_RE = re.compile(r"общ\w* (контент|содержим)|спільн\w* (вміст|контент)|shared content|content (shared|from|by)"
+                      r"|geteilte\w* inhalt|freigegebene\w* inhalt", re.I)
+SLIDE_RE = re.compile(r"(текущий|поточний|current) слайд|current slide|aktuelle folie", re.I)
+SHARE_PATTERN = "общ|спільн|shared|content|слайд|slide|geteilt|freigegeben|folie"  # грубый отбор в PowerShell, точный — в Python
 MIN_SHARE_SHARE = 0.15  # область меньше этой доли окна — это не демонстрация (плитка, значок)
 
 
@@ -101,11 +102,11 @@ def _run(action: str, target: str = "", handle: int = 0) -> list[dict]:
     return data if isinstance(data, list) else [data]
 
 
-def _powershell(script: str) -> str:
+def _powershell(script: str, timeout: float = TIMEOUT_S) -> str:
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     done = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if done.returncode != 0:
@@ -113,10 +114,10 @@ def _powershell(script: str) -> str:
     return done.stdout.strip()
 
 
-def share_bounds(hwnd: int) -> tuple[tuple[float, float, float, float], bool] | None:
+def share_bounds(hwnd: int, timeout: float = TIMEOUT_S) -> tuple[tuple[float, float, float, float], bool] | None:
     """Область демонстрации в окне встречи: (доли окна x0, y0, x1, y1; точно ли это сам слайд). None — не показывают."""
     script = _SHARE_SCRIPT.replace("__HANDLE__", str(int(hwnd))).replace("__PATTERN__", SHARE_PATTERN)
-    text = _powershell(script)
+    text = _powershell(script, timeout)
     return pick_share(json.loads(text)) if text else None
 
 
@@ -168,13 +169,13 @@ def press(control: Control) -> bool:
 
 # ---------- что нажимать: решается по названиям, без Windows (проверяется тестами) ----------
 
-JOIN_RE = re.compile(r"^(join now|join|присоединиться( сейчас)?|приєднатися( зараз)?|приєднатись( зараз)?)$", re.I)
-LEAVE_RE = re.compile(r"^(leave|покинуть|выйти|вийти|покинути|залишити)(\s*\(ctrl\+shift\+h\))?$", re.I)
-MIC_RE = re.compile(r"микрофон|мікрофон|microphone|\bmic\b|\bаудио\b", re.I)
-CAMERA_RE = re.compile(r"камер|camera|video|видео|відео", re.I)
+JOIN_RE = re.compile(r"^(join now|join|jetzt teilnehmen|teilnehmen|присоединиться( сейчас)?|приєднатися( зараз)?|приєднатись( зараз)?)$", re.I)
+LEAVE_RE = re.compile(r"^(leave|verlassen|покинуть|выйти|вийти|покинути|залишити)(\s*\(ctrl\+shift\+h\))?$", re.I)
+MIC_RE = re.compile(r"микрофон|мікрофон|microphone|mikrofon|\bmic\b|\bаудио\b", re.I)
+CAMERA_RE = re.compile(r"камер|camera|kamera|video|видео|відео", re.I)
 # Кнопка, которая ВЫключает (значит, сейчас включено)
-TURN_OFF_RE = re.compile(r"(turn (\w+ )?off|^mute|выключить|отключить|вимкнути|відключити|вимкнути звук|выключить звук)", re.I)
-TURN_ON_RE = re.compile(r"(turn on|unmute|включить|увімкнути|ввімкнути)", re.I)
+TURN_OFF_RE = re.compile(r"(turn (\w+ )?off|^mute|ausschalten|deaktivieren|stummschalten|выключить|отключить|вимкнути|відключити|вимкнути звук|выключить звук)", re.I)
+TURN_ON_RE = re.compile(r"(turn on|unmute|einschalten|(?<!de)aktivieren|stummschaltung aufheben|включить|увімкнути|ввімкнути)", re.I)
 
 
 def _device(name: str) -> str:
@@ -185,6 +186,22 @@ def _device(name: str) -> str:
     if CAMERA_RE.search(name):
         return "camera"
     return ""
+
+
+def unknown_language(hwnd: int) -> bool:
+    """В окне встречи есть кнопки, но ни одной знакомой: Teams на языке, которого мы не знаем."""
+    names = [c.name.strip() for c in scan() if c.window == hwnd]
+    known = any(_device(n) or LEAVE_RE.match(n) or JOIN_RE.match(n) for n in names)
+    return len(names) >= 5 and not known
+
+
+def in_meeting(controls: list[Control]) -> bool | None:
+    """Человек уже на встрече (а не на экране входа и не в отдельном окне чата). None — по кнопкам не понять."""
+    if leave_button(controls) is not None:
+        return True
+    if not any(_device(c.name) for c in controls):
+        return None
+    return join_button(controls) is None and any(_device(c.name) == "mic" for c in controls)
 
 
 def switches_to_press(controls: list[Control]) -> list[Control]:
