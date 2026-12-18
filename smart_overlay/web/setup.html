@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Smart Overlay</title>
+<link rel="icon" href="/icon.png">
+<script>
+  if (new URLSearchParams(location.search).get("frame") === "electron") document.documentElement.classList.add("titlebar");
+</script>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #121216; --raised: #1a1a20; --raised-2: #202027; --sunken: #141419;
+    --text: #ececf1; --muted: #a1a1aa; --faint: #71717a;
+    --border: rgba(255, 255, 255, .08); --border-strong: rgba(255, 255, 255, .15);
+    --accent: #b9adff; --accent-2: #8b7bff; --accent-soft: rgba(139, 123, 255, .14);
+    --warn: #fcd34d; --danger: #f87171; --ok: #86efac;
+  }
+  *, ::before { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  /* Прокрутка — тонкая полоска без стрелок и дорожки, под заголовком окна */
+  #scroll { height: 100vh; overflow-y: auto; }
+  #scroll::-webkit-scrollbar { width: 6px; }
+  #scroll::-webkit-scrollbar-track { background: transparent; }
+  #scroll::-webkit-scrollbar-thumb { border-radius: 3px; background: rgba(255, 255, 255, .14); }
+  #scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .28); }
+  body { margin: 0; overflow: hidden; background: var(--bg); color: var(--text);
+         font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  html.titlebar body { padding-top: 40px; }
+  html.titlebar #scroll { height: calc(100vh - 40px); }
+  html.titlebar body::before { content: "Smart Overlay"; position: fixed; z-index: 5; top: 0; left: 0; right: 0; height: 40px;
+    padding: 10px 14px; background: var(--bg); color: var(--muted); font-size: 12.5px; -webkit-app-region: drag; }
+  main { max-width: 860px; margin: 0 auto; padding: 22px 24px 40px; }
+  .top { display: flex; align-items: start; justify-content: space-between; gap: 12px 20px; }
+  h1 { margin: 0 0 4px; font-size: 22px; line-height: 1.25; }
+  h2 { margin: 26px 0 10px; font-size: 15px; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  .switcher { display: inline-flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px;
+              background: var(--sunken); }
+  button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 16px;
+           border: 1px solid var(--border-strong); border-radius: 9px; background: var(--raised-2); color: var(--text);
+           font: inherit; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { border-color: transparent; background: var(--accent-2); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #9b8dff; }
+  button.quiet { border-color: transparent; background: none; color: var(--muted); }
+  .switcher button { min-height: 26px; padding: 0 10px; border: none; border-radius: 7px; background: none; color: var(--muted);
+                     font-size: 12.5px; font-weight: 600; }
+  .switcher button.on { background: var(--accent-2); color: #fff; }
+  .box { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 18px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .roles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .role { position: relative; display: block; padding: 13px 15px 13px 42px; border: 1px solid var(--border); border-radius: 12px;
+          background: var(--raised); cursor: pointer; }
+  .role:hover { border-color: var(--border-strong); }
+  .role:has(input:checked) { border-color: var(--accent-2); background: var(--accent-soft); }
+  .role:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .role.off { opacity: .6; cursor: default; }
+  .role input { position: absolute; top: 17px; left: 15px; width: 16px; height: 16px; margin: 0; accent-color: var(--accent-2); }
+  .role b { display: block; font-size: 14.5px; }
+  .role p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+  .badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft);
+           color: var(--accent); font-size: 11.5px; font-weight: 600; vertical-align: 1px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+  label.field { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
+  select, input[type=text] { height: 36px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 9px;
+                             background: var(--sunken); color: var(--text); font: inherit; }
+  select { min-width: 220px; }
+  .tg { display: grid; grid-template-columns: 1.6fr 1fr; gap: 10px; margin-top: 12px; }
+  .tg input { width: 100%; }
+  .bar { height: 8px; margin-top: 12px; overflow: hidden; border-radius: 999px; background: var(--sunken); }
+  .bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent-2); transition: width 300ms; }
+  .bar.wait i { width: 30%; animation: wait 1.6s ease-in-out infinite alternate; }
+  @keyframes wait { from { margin-left: 0; } to { margin-left: 70%; } }
+  @media (prefers-reduced-motion: reduce) { .bar.wait i { width: 100%; opacity: .5; animation: none; } }
+  .result { border-color: var(--accent-2); }
+  .result p + p, .notes p { margin-top: 6px; }
+  .result b { display: block; margin-bottom: 6px; font-size: 16px; overflow-wrap: anywhere; }
+  .attempts { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .attempts li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; margin-top: 6px; }
+  .attempts .yes { color: var(--ok); } .attempts .no { color: var(--warn); }
+  .warn { color: var(--warn); } .bad { color: var(--danger); } .good { color: var(--ok); }
+  @media (max-width: 720px) { .top { flex-wrap: wrap; } .roles, .tg { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="scroll"><main id="app" aria-live="polite"></main></div>
+<script>
+const params = new URLSearchParams(location.search);
+const token = params.get("t") || "";
+const app = document.getElementById("app");
+let S = null, M = {}, tg = null, shown = "", busy = false;
+let role = "", speech = "", tgMessage = "";
+const typed = { server: null, code: "" };  // введённое переживает перерисовку
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Token": token, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json();
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child);
+  return node;
+}
+
+const button = (text, onclick, cls = "", disabled = false) => el("button", { type: "button", class: cls, onclick, disabled }, text);
+
+async function act(name, body = {}) {
+  if (busy) return;
+  busy = true;
+  app.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  await api("/api/setup/" + name, body).catch(() => null);
+  busy = false;
+  shown = "";  // перерисовать обязательно: кнопки выключены
+  setTimeout(load, 150);  // действие выполняет поток окон программы — даём ему мгновение
+}
+
+function header() {
+  return el("div", { class: "top" },
+    el("div", {}, el("h1", {}, S.fresh ? M.su_title : M.su_title_again),
+      el("p", { class: "muted" }, S.fresh ? M.su_intro : S.current ? M.su_now.replace("{what}", S.current) : "")),
+    el("div", { class: "switcher", role: "group" }, S.interfaces.map(([code, name]) =>
+      el("button", { type: "button", lang: code, class: code === S.language ? "on" : "", "aria-pressed": String(code === S.language),
+        onclick: () => act("language", { value: code }) }, name))));
+}
+
+function found() {
+  return [el("h2", {}, M.su_found), el("div", { class: "box" },
+    el("dl", {}, S.hardware.flatMap((line) => [el("dt", {}, line.label), el("dd", {}, line.value)])))];
+}
+
+function roles() {
+  if (!S.roles.some((r) => r.id === role && r.enabled)) role = S.roles.find((r) => r.recommended).id;
+  return [el("h2", { id: "roles-title" }, M.su_roles), el("div", { class: "roles", role: "radiogroup", "aria-labelledby": "roles-title" },
+    S.roles.map((r) => el("label", { class: "role" + (r.enabled ? "" : " off") },
+      el("input", { type: "radio", name: "role", value: r.id, checked: r.id === role, disabled: !r.enabled,
+        onchange: () => { role = r.id; draw(); } }),
+      el("b", {}, r.title, r.recommended ? el("span", { class: "badge" }, M.su_recommended) : null),
+      r.text.map((line) => el("p", {}, line)))))];
+}
+
+function choose() {
+  const cards = roles();  // сначала: здесь выбирается роль по умолчанию
+  const tests = role === "full" || role === "backup";
+  return [...found(), ...cards,
+    tests ? el("div", { class: "row" }, el("label", { class: "field" }, M.su_speech,
+      el("select", { onchange: (e) => { speech = e.target.value; } },
+        S.speeches.map(([value, label]) => el("option", { value, selected: value === (speech || S.speech) }, label))))) : null,
+    S.recording ? el("p", { class: "warn", style: "margin-top:14px" }, M.su_recording) : null,
+    el("div", { class: "row" },
+      button(!tests ? M.su_choose : S.roles.find((r) => r.id === role).download ? M.su_start : M.su_test, () => act("start", { role, speech: speech || S.speech }), "primary", S.recording),
+      S.fresh ? button(M.su_skip, () => act("skip", { speech: speech || S.speech }), "quiet") : null,
+      tests ? el("span", { class: "muted" }, S.fresh ? M.su_skip_hint : M.su_start_hint) : null)];
+}
+
+function attempts() {
+  return S.attempts.length ? el("ul", { class: "attempts" }, S.attempts.map((a) =>
+    el("li", {}, el("span", { class: a.ok ? "yes" : "no" }, a.ok ? "✓" : "↓"), el("span", {}, a.title + " — " + a.text)))) : null;
+}
+
+function running() {
+  const p = S.progress, known = p.percent !== null;
+  const bar = el("div", { class: "bar" + (known ? "" : " wait"), role: "progressbar" }, el("i"));
+  if (known) { bar.firstChild.style.width = p.percent + "%"; bar.setAttribute("aria-valuenow", p.percent); }
+  return [...found(), el("h2", {}, M.su_running), el("div", { class: "box" }, el("b", {}, p.rung), el("p", { class: "muted" }, p.text), bar),
+    el("div", { class: "row" },
+      S.fresh ? button(M.su_skip, () => act("skip", { speech: speech || S.speech }), "quiet")
+        : button(M.su_cancel, () => act("cancel")),
+      el("span", { class: "muted" }, M.su_running_hint))];
+}
+
+function result() {
+  const heading = { done: M.su_done, proposed: M.su_proposed, failed: "" }[S.phase];
+  return [heading ? el("h2", {}, heading) : el("div", { style: "height:22px" }),
+    el("div", { class: "box result" }, el("b", {}, S.result.title), S.result.text.map((line) => el("p", {}, line)), attempts()),
+    el("div", { class: "row" },
+      S.phase === "proposed" ? [button(M.su_apply, () => act("apply"), "primary", S.recording), button(M.su_keep, () => act("keep"))]
+        : S.phase === "failed" ? [button(M.su_retry, () => act("start", { role, speech: speech || S.speech }), "primary"),
+            S.fresh ? button(M.su_skip, () => act("skip", { speech: speech || S.speech }), "quiet") : null]
+        : [button(M.su_close, () => window.close(), "primary"), button(M.su_settings, () => api("/api/open-settings", {})),
+            button(M.su_again, () => act("again"), "quiet")])];
+}
+
+function telegram() {
+  if (!tg) return [];
+  const body = [];
+  if (tg.linked) {
+    body.push(el("p", { class: "good" }, M.tg_group.replace("{group}", tg.group)));
+    if (tg.problem_text) body.push(el("p", { class: "bad" }, tg.problem_text));
+    if (tg.send) body.push(el("p", {}, M.su_sending));
+    else body.push(el("p", { class: "muted" }, M.tg_send_what), el("p", { class: "muted" }, M.tg_send_not),
+      el("div", { class: "row" }, button(M.tg_send, () => tgAction("send", { value: true }))));
+  } else {
+    const connect = () => tgAction("pair", { server: server.value, code: code.value });
+    const onkeydown = (e) => { if (e.key === "Enter") connect(); };
+    const server = el("input", { type: "text", id: "tg-server", value: typed.server ?? tg.server, spellcheck: false,
+      placeholder: "https://bot.example.com", oninput: (e) => { typed.server = e.target.value; }, onkeydown });
+    const code = el("input", { type: "text", id: "tg-code", value: typed.code, spellcheck: false, autocomplete: "off",
+      placeholder: "XXXX-XXXX", oninput: (e) => { typed.code = e.target.value; }, onkeydown });
+    body.push(el("p", { class: "muted" }, M.tg_pair_hint),
+      el("div", { class: "tg" }, el("label", { class: "field" }, M.tg_server, server), el("label", { class: "field" }, M.tg_code, code)),
+      el("div", { class: "row" }, button(M.tg_connect, connect), el("span", { class: "muted" }, M.su_tg_later)));
+  }
+  if (tgMessage) body.push(el("p", { class: "bad", role: "alert", style: "margin-top:10px" }, tgMessage));
+  return [el("h2", {}, M.su_telegram), el("div", { class: "box notes" }, body)];
+}
+
+async function tgAction(name, body) {
+  if (busy) return;
+  busy = true;
+  app.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  const reply = await api("/api/telegram/" + name, body).catch(() => null);
+  busy = false;
+  tgMessage = reply && reply.ok ? "" : (reply && reply.message) || M.apply_failed;
+  if (reply && reply.ok && name === "pair") typed.code = "";
+  if (reply && "linked" in reply) tg = reply;
+  draw();
+}
+
+function draw() {
+  if (!S || busy) return;
+  document.documentElement.lang = S.language;
+  document.title = M.su_title_window;
+  const focused = document.activeElement && document.activeElement.id;
+  const at = focused && document.activeElement.selectionStart;
+  const main = S.phase === "choose" ? choose() : S.phase === "running" ? running() : result();
+  app.replaceChildren(...[header(), ...main, ...telegram()].filter(Boolean));
+  const again = focused && document.getElementById(focused);
+  if (again) { again.focus(); if (again.setSelectionRange) again.setSelectionRange(at, at); }
+}
+
+async function load() {
+  const state = await api("/api/setup").catch(() => null);
+  if (!state || !state.ok || busy) return;
+  // Свободная видеопамять меняется постоянно — ради неё одной страницу под рукой не перерисовываем
+  const key = JSON.stringify({ ...state, messages: null });
+  if (key === shown) return;
+  shown = key;
+  S = state;
+  M = state.messages;
+  draw();
+}
+
+(async () => {
+  await api("/api/setup/opened", {}).catch(() => null);
+  tg = await api("/api/telegram").catch(() => null);
+  if (tg && !tg.ok) tg = null;
+  await load();
+  setInterval(load, 700);
+})();
+</script>
+</body>
+</html>

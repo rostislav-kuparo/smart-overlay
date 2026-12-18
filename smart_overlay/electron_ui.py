@@ -1,10 +1,10 @@
 """Окна программы на Electron: панель инструментов, окна ответов, настройки и история, трей, «письмо на стекле».
 
 Python запускает процесс Electron из папки `electron/` рядом с пакетом и управляет его окнами через
-локальное TCP-соединение: строки JSON в обе стороны. На стороне Python у каждого окна — объект с теми же
-сигналами и методами, что у прежнего окна на Qt (ElectronAnswer ↔ overlay.AnswerWindow,
-ElectronStatus ↔ overlay.StatusOverlay, ElectronGlass ↔ glass_overlay.GlassOverlay), поэтому app.py работает
-с обоими одинаково. Если Electron не установлен или не запустился, остаются окна на Qt.
+локальное TCP-соединение: строки JSON в обе стороны. На стороне Python у каждого окна — объект с сигналами
+и методами: ElectronAnswer (окно ответа), ElectronStatus (панель инструментов), ElectronSubject (выбор предмета
+записи), ElectronTray, ElectronGlass.
+Без Electron программа не запускается — install.bat ставит его через Node.js.
 """
 
 import json
@@ -14,6 +14,7 @@ import secrets
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from datetime import datetime
@@ -25,7 +26,9 @@ from PySide6.QtWidgets import QMenu
 log = logging.getLogger(__name__)
 
 ELECTRON_DIR = Path(__file__).resolve().parent.parent / "electron"
-ELECTRON_EXE = ELECTRON_DIR / "node_modules" / "electron" / "dist" / "electron.exe"
+# У установленной программы Electron — отдельная часть, общая для версий (release/run.py); из папки с git — node_modules
+ELECTRON_EXE = Path(os.environ.get("SMART_OVERLAY_ELECTRON")
+                    or ELECTRON_DIR / "node_modules" / "electron" / "dist" / "electron.exe")
 CONNECT_TIMEOUT_S = 20
 ANSWER_MESSAGES = {"closed", "stop", "reask", "moved", "resized"}
 STRING_KEYS = ("waiting", "timing_first", "timing_done", "stopped", "stop", "copy", "copy_menu", "select_all", "close")
@@ -90,11 +93,16 @@ class ElectronHost(QObject):
     def alive(self) -> bool:
         return self._alive
 
+    @property
+    def connected(self) -> bool:
+        """Electron не только запущен, но и ответил."""
+        return self._alive and self._conn is not None
+
     def start(self) -> bool:
         if self._alive:
             return True
         if not available():
-            log.warning("Electron не установлен (%s) — окна ответов остаются на Qt", ELECTRON_EXE)
+            log.error("Electron не установлен (%s) — запустите install.bat", ELECTRON_EXE)
             return False
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
@@ -203,7 +211,7 @@ class ElectronHost(QObject):
 
 
 class ElectronAnswer(QObject):
-    """Окно ответа в Electron — с теми же сигналами и методами, что у overlay.AnswerWindow."""
+    """Окно ответа в Electron."""
 
     closed = Signal(int)
     stop_requested = Signal(int)
@@ -281,7 +289,7 @@ class ElectronAnswer(QObject):
 
 
 class ElectronStatus(QObject):
-    """Панель инструментов в Electron — с теми же сигналами и методами, что у overlay.StatusOverlay.
+    """Панель инструментов в Electron.
 
     Состояние целиком уходит в Electron при каждом изменении (не чаще раза за цикл событий Qt).
     """
@@ -295,12 +303,17 @@ class ElectronStatus(QObject):
     history_clicked = Signal()
     provider_clicked = Signal()
     preset_clicked = Signal()
+    lecture_clicked = Signal()
+    answers_clicked = Signal()
+    subject_clicked = Signal()
+    picked = Signal(str, str)  # выбор в списке под тегом: ("preset" | "provider", значение)
     moved = Signal(int, int)
-    resized = Signal(int, int, int, int)  # для совместимости: панель не растягивается, сигнал не приходит
 
     ACTIONS = {"pause": "pause_clicked", "context": "context_clicked", "settings": "settings_clicked",
                "ask": "ask_clicked", "chat": "chat_clicked", "glass": "glass_clicked", "history": "history_clicked",
-               "provider": "provider_clicked", "preset": "preset_clicked"}
+               "provider": "provider_clicked", "preset": "preset_clicked",
+               "lecture": "lecture_clicked", "answers": "answers_clicked",
+               "subject": "subject_clicked"}
 
     def __init__(self, host: ElectronHost, cfg: dict, strings: dict):
         super().__init__()
@@ -308,13 +321,14 @@ class ElectronStatus(QObject):
         self._cfg = cfg
         self._state = {"text": "", "kind": "busy", "provider": "", "preset": "", "listening": True, "context": True,
                        "glass_enabled": False, "glass_active": False, "glass_busy": False, "move_mode": False,
-                       "hint": "", "strings": strings}
+                       "hint": "", "lecture": False, "lecture_text": "", "lecture_info": "", "subject": "", "subject_confirmed": False,
+                       "lecture_answers": False, "answers": True, "menus": {}, "strings": strings}
         self._geometry = QRect(0, 0, 0, 0)
         self._flush = QTimer(self, singleShot=True, interval=0)
         self._flush.timeout.connect(self._send)
         host.event.connect(self._on_event)
 
-    # ---------- как у StatusOverlay ----------
+    # ---------- состояние панели ----------
 
     def apply_config(self, cfg: dict) -> None:
         self._cfg = cfg
@@ -325,6 +339,11 @@ class ElectronStatus(QObject):
 
     def set_listening(self, listening: bool) -> None:
         self._update(listening=listening)
+
+    def set_answers(self, enabled: bool) -> None:
+        """Отвечает ли программа на вопросы сама прямо сейчас (с учётом записи конспекта)."""
+        if self._state["answers"] != enabled:
+            self._update(answers=enabled)
 
     def set_context(self, enabled: bool) -> None:
         self._update(context=enabled)
@@ -340,6 +359,18 @@ class ElectronStatus(QObject):
 
     def set_glass(self, enabled: bool, active: bool, busy: bool) -> None:
         self._update(glass_enabled=enabled, glass_active=active, glass_busy=busy)
+
+    def set_menus(self, menus: dict) -> None:
+        """Списки под тегами: {"preset": [{"value", "label", "checked"}], "provider": [...]}."""
+        self._update(menus=menus)
+
+    def set_lecture(self, active: bool, text: str, info: str, answers: bool = False) -> None:
+        """Запись конспекта: индикатор красный, а если при этом работают автоответы — фиолетовый."""
+        self._update(lecture=active, lecture_text=text, lecture_info=info, lecture_answers=active and answers)
+
+    def set_subject(self, name: str, confirmed: bool) -> None:
+        """Предмет идущей записи — строка под панелью; не подтверждён — она просит выбрать."""
+        self._update(subject=name, subject_confirmed=confirmed)
 
     def set_strings(self, strings: dict) -> None:
         self._update(strings=strings)
@@ -382,7 +413,9 @@ class ElectronStatus(QObject):
 
     def _on_event(self, message: dict) -> None:
         kind = message.get("type")
-        if kind == "status_action" and message.get("action") in self.ACTIONS:
+        if kind == "status_action" and message.get("action") == "pick":
+            self.picked.emit(str(message.get("kind", "")), str(message.get("value", "")))
+        elif kind == "status_action" and message.get("action") in self.ACTIONS:
             getattr(self, self.ACTIONS[message["action"]]).emit()
         elif kind == "status_moved":
             self.moved.emit(*from_physical(message["x"], message["y"]))
@@ -392,8 +425,60 @@ class ElectronStatus(QObject):
             self._geometry = QRect(QPoint(left, top), QPoint(right, bottom))
 
 
+class ElectronSubject(QObject):
+    """Окно «какой предмет записываем?» в Electron. Фокус не забирает: урок уже идёт, в Teams могут печатать.
+
+    Отвечает на ту запись, для которой его открыли: recording — её id, запоздалый клик не уйдёт следующей записи.
+    """
+
+    picked = Signal(str, str)  # id записи, id пресета ("" — без предмета)
+    dismissed = Signal(str)  # закрыли, не выбрав
+
+    def __init__(self, host: ElectronHost):
+        super().__init__()
+        self._host = host
+        self._message: dict | None = None
+        host.event.connect(self._on_event)
+
+    @property
+    def recording(self) -> str:
+        """Для какой записи открыто окно; "" — закрыто."""
+        return self._message["recording"] if self._message else ""
+
+    def open(self, recording: str, items: list[dict], suggested: str, reason: str, countdown_s: int, strings: dict,
+             style_cfg: dict) -> None:
+        """items: [{"value": id пресета, "label", "group"}]; countdown_s — через сколько предложенный предмет выберется
+        сам (0 — не выберется): решает программа, окно только показывает отсчёт."""
+        self._message = {"type": "subject", "action": "open", "recording": recording, "items": items,
+                         "suggested": suggested, "reason": reason, "strings": strings,
+                         "until": int((time.time() + countdown_s) * 1000) if countdown_s else 0,
+                         "style": style_of(style_cfg)}
+        self._host.send(self._message)
+
+    def close(self) -> None:
+        if self._message is not None:
+            self._message = None
+            self._host.send({"type": "subject", "action": "close"})
+
+    def resend(self) -> None:
+        if self._message is not None:
+            self._host.send(self._message)
+
+    def _on_event(self, message: dict) -> None:
+        if message.get("type") != "subject_action" or message.get("recording") != self.recording or not self._message:
+            return
+        recording = self.recording
+        value = str(message.get("value", ""))
+        if message.get("action") == "dismiss":
+            self.close()
+            self.dismissed.emit(recording)
+        elif message.get("action") == "pick" and (not value or any(i["value"] == value for i in self._message["items"])):
+            self.close()
+            self.picked.emit(recording, value)
+
+
 class ElectronGlass:
-    """Окно меток «письма на стекле» в Electron — с тем же набором методов, что у glass_overlay.GlassOverlay."""
+    """Окно меток «письма на стекле» в Electron."""
 
     STATUS_HIDE_MS = 4000
 
@@ -479,6 +564,9 @@ class ElectronTray(QObject):
 
     def show(self) -> None:
         self._send()
+
+    def showMessage(self, title: str, text: str) -> None:  # noqa: N802 — всплывающее уведомление Windows
+        self._host.send({"type": "tray", "icon": self._icon, "balloon": {"title": title, "content": text}})
 
     def hide(self) -> None:
         pass  # значок исчезает вместе с процессом Electron

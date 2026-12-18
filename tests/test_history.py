@@ -100,7 +100,7 @@ class FakeGemini:
 def make_pipeline(store, gemini):
     cfg = copy.deepcopy(DEFAULTS)
     cfg["screenshot"]["enabled"] = False
-    cfg["presets"] = {"active": "Созвон", "items": [{"name": "Созвон", "context": "проект"}]}
+    cfg["presets"] = {"active": "Созвон", "items": [{"id": "Созвон", "name": "Созвон", "context": "проект"}]}
     pipeline = Pipeline(cfg, Events(), store)
     pipeline._clients["gemini"] = gemini
     return pipeline

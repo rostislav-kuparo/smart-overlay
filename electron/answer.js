@@ -37,7 +37,7 @@ const format = (template, values) =>
   String(template || "").replace(/\{(\w+)\}/g, (_, key) => (key in values ? values[key] : `{${key}}`));
 
 // ---------- формулы ----------
-// То же правило, что в smart_overlay/math_render.py: код и \$ пропускаем, $…$ — как в pandoc
+// Код и \$ пропускаем, $…$ — как в pandoc
 // (сразу после открывающего и перед закрывающим долларом нет пробела, за закрывающим нет цифры).
 const MATH = new RegExp(
   [

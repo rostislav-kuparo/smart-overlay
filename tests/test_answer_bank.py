@@ -12,11 +12,11 @@ import pytest
 from smart_overlay import answer_bank, pipeline
 from smart_overlay.answer_bank import AnswerBank, BankItem, bare_number, lookup, match, number_references
 from smart_overlay.bank_generator import BankJobs
-from smart_overlay.config import DEFAULTS, ConfigStore
+from smart_overlay.config import DEFAULTS, ConfigStore, new_preset
 from smart_overlay.history import HistoryStore
 from smart_overlay.i18n import set_language
 from smart_overlay.pipeline import Events, Pipeline
-from smart_overlay.settings_server import SettingsServer, _follow_preset_renames
+from smart_overlay.settings_server import SettingsServer
 from smart_overlay.usage import Usage, UsageStore
 
 PRESET = "Укр Мова"
@@ -215,26 +215,31 @@ def test_storage_round_trip_rename_and_active_bank(storage):
     answer_bank.save_bank(_bank(*UA_BANK))
     assert answer_bank.load_bank(PRESET).items[2].question == UA_BANK[2]
     cfg = copy.deepcopy(DEFAULTS)
-    cfg["presets"]["items"] = [{"name": PRESET, "context": "", "files": []}]
+    cfg["presets"]["items"] = [{"id": PRESET, "name": "Мова", "context": "", "files": []}]
     cfg["presets"]["active"] = PRESET
     assert len(answer_bank.active_bank(cfg).ready) == 5
     cfg["presets"]["active"] = ""
     assert answer_bank.active_bank(cfg) is None
 
-    answer_bank.rename_bank(PRESET, "Мова")
+
+def test_bank_stored_by_name_moves_to_the_preset_id():
+    answer_bank.save_bank(_bank(*UA_BANK))  # раньше ключом было название пресета
+    preset = new_preset(PRESET)
+    answer_bank.migrate_banks([preset, new_preset("Інше")])
     assert answer_bank.load_bank(PRESET).items == []
-    moved = answer_bank.load_bank("Мова")
-    assert moved.preset == "Мова" and len(moved.items) == 5
+    moved = answer_bank.load_bank(preset["id"])
+    assert moved.preset == preset["id"] and len(moved.items) == 5
+    answer_bank.migrate_banks([{**preset, "name": "Українська мова"}])  # переименовали — банк на месте
+    assert len(answer_bank.load_bank(preset["id"]).items) == 5
 
 
-def test_preset_rename_in_settings_moves_the_bank():
-    answer_bank.save_bank(_bank(*UA_BANK))
-    old = copy.deepcopy(DEFAULTS)
-    old["presets"]["items"] = [{"name": PRESET, "context": "", "files": []}, {"name": "Інше", "context": "", "files": []}]
-    new = copy.deepcopy(old)
-    new["presets"]["items"][0]["name"] = "Українська мова"
-    _follow_preset_renames(old, new)
-    assert len(answer_bank.load_bank("Українська мова").items) == 5
+def test_unreadable_old_bank_is_kept():
+    preset = new_preset(PRESET)
+    old = answer_bank.bank_path(PRESET)
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{сломан", encoding="utf-8")
+    answer_bank.migrate_banks([preset])
+    assert old.exists() and not answer_bank.bank_path(preset["id"]).exists()
 
 
 # ---------- генерация ----------
@@ -265,7 +270,7 @@ class FakeClient:
 
 def _cfg() -> dict:
     cfg = copy.deepcopy(DEFAULTS)
-    cfg["presets"]["items"] = [{"name": PRESET, "context": "Семінар з української мови", "files": []}]
+    cfg["presets"]["items"] = [{"id": PRESET, "name": PRESET, "context": "Семінар з української мови", "files": []}]
     return cfg
 
 
@@ -327,7 +332,7 @@ def test_generation_can_be_cancelled():
 
 def test_settings_server_upload_and_edit(tmp_path):
     store = ConfigStore(tmp_path / "config.toml")
-    store.update(lambda cfg: cfg["presets"].update(items=[{"name": PRESET, "context": "", "files": []}]))
+    store.update(lambda cfg: cfg["presets"].update(items=[{"id": PRESET, "name": PRESET, "context": "", "files": []}]))
     history = HistoryStore(tmp_path / "history.sqlite3", tmp_path / "shots")
     server = SettingsServer(store, history, lambda old, new: None, dict, lambda *a: None, lambda *a: None,
                             lambda *a: None, UsageStore(None))
@@ -368,7 +373,7 @@ class NoModel:
 def runner(tmp_path):
     cfg = copy.deepcopy(DEFAULTS)
     cfg["screenshot"]["enabled"] = False
-    cfg["presets"]["items"] = [{"name": PRESET, "context": "", "files": []}]
+    cfg["presets"]["items"] = [{"id": PRESET, "name": PRESET, "context": "", "files": []}]
     cfg["presets"]["active"] = PRESET
     history = HistoryStore(tmp_path / "history.sqlite3", tmp_path / "shots")
     runner = Pipeline(cfg, Events(), history)

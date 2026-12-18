@@ -9,31 +9,48 @@
 <body>
 <div id="root">
   <div id="bar">
-    <div id="state">
+    <button id="state" data-action="pause">
       <span id="dot"></span>
       <span id="status-text"></span>
-    </div>
-    <button id="provider" class="tag" data-action="provider"></button>
-    <button id="preset" class="tag" data-action="preset"></button>
+    </button>
+    <button id="provider" class="tag" data-menu="provider"></button>
+    <button id="preset" class="tag" data-menu="preset"></button>
     <span class="divider"></span>
     <div id="tools">
-      <button class="tool" id="listen" data-action="pause"><span class="when-on" data-icon="pause"></span><span class="when-off" data-icon="play"></span></button>
+      <button class="tool" id="answers" data-action="answers" data-icon="autoreply"></button>
+      <button class="tool" id="lecture" data-action="lecture" data-icon="rec"></button>
       <button class="tool" id="ask" data-action="ask" data-icon="sparkle"></button>
       <button class="tool" id="chat" data-action="chat" data-icon="chat"></button>
       <button class="tool" id="glass" data-action="glass" data-icon="glass"></button>
       <button class="tool" id="context" data-action="context" data-icon="book"></button>
       <button class="tool" id="transcript-toggle" data-action="transcript" data-icon="lines"></button>
+      <span class="divider"></span>
       <button class="tool" id="history" data-action="history" data-icon="history"></button>
-      <button class="tool" id="settings" data-action="settings" data-icon="sliders"></button>
+      <button class="tool" id="settings" data-action="settings" data-icon="gear"></button>
     </div>
   </div>
+  <button id="subject" data-action="subject" hidden></button>
   <div id="hint" hidden></div>
-  <div id="drawer" hidden>
+  <div id="picker" class="drawer" hidden></div>
+  <div id="question" class="drawer" hidden>
+    <div id="field">
+      <textarea id="input" rows="1" spellcheck="false" autocomplete="off"></textarea>
+      <button id="send" class="icon" data-icon="sparkle" disabled></button>
+    </div>
+    <div id="question-hint"></div>
+    <div id="bank" hidden>
+      <div id="bank-title"></div>
+      <div id="items"></div>
+      <div id="nothing" hidden></div>
+    </div>
+  </div>
+  <div id="drawer" class="drawer" hidden>
     <div id="phrases"></div>
     <div id="empty"></div>
   </div>
 </div>
 <script src="icons.js"></script>
+<script src="question.js"></script>
 <script src="status.js"></script>
 </body>
 </html>

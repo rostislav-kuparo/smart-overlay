@@ -10,10 +10,10 @@ const { app } = require("electron");
 const net = require("net");
 const answers = require("./answers");
 const statusbar = require("./statusbar");
+const subject = require("./subject");
 const pages = require("./pages");
 const tray = require("./tray");
 const glass = require("./glass");
-const chat = require("./chat");
 const { setSender, log } = require("./common");
 
 const arg = (name) => {
@@ -51,7 +51,8 @@ function handle(message) {
     case "page": pages.open(message.page, message.url, message.icon, message.strings, message.style); break;
     case "tray": tray.update(message); break;
     case "glass": glass.show(message); break;
-    case "chat": if (message.action === "close") chat.hide(); else chat.open(message); break;
+    case "chat": statusbar.question(message); break;
+    case "subject": subject.handle(message); break;
     case "quit": app.quit(); break;
     default: log(`неизвестная команда: ${message.type}`);
   }
@@ -91,7 +92,7 @@ app.on("window-all-closed", () => { if (DEMO) app.quit(); });
 app.whenReady().then(() => {
   answers.setup();
   statusbar.setup();
-  chat.setup();
+  subject.setup();
   if (DEMO) require("./demo").run(handle);
   else connect();
 });

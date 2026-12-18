@@ -2,7 +2,7 @@
 
 Потоки:
 - audio  — захват звука и нарезка на фразы (Silero VAD);
-- asr    — распознавание фраз на GPU, поиск кандидатов в вопросы;
+- asr    — распознавание фраз, поиск кандидатов в вопросы; на процессоре фразы склеиваются в окна (_take);
 - ask-*  — проверка вопроса и потоковый ответ модели (несколько штук параллельно);
 - early  — ответ, который начали готовить, пока идёт проверка вопроса;
 - shot-* — скриншот, пока идёт проверка вопроса.
@@ -22,7 +22,7 @@ from difflib import SequenceMatcher
 
 from PySide6.QtCore import QObject, Signal
 
-from . import answer_bank
+from . import answer_bank, autosetup, hardware, models
 from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
 from .config import active_preset
 from .detector import looks_like_question, mentions_name, name_stems
@@ -30,7 +30,7 @@ from .history import HistoryStore
 from .i18n import msg
 from .llm import PROVIDER_NAMES, Repeat, make_client, other_provider, provider, resolve_api_key, user_names
 from .screenshot import grab_screen
-from .transcriber import Transcriber
+from .transcriber import JOIN_GAP_S, WINDOW_S, Transcriber
 from .usage import Usage, UsageStore, format_cost, format_tokens
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,14 @@ ASK_WORKERS = 6  # проверка нового вопроса не должн�
 AI_SECTIONS = ("ai", "gemini", "claude", "prompts", "presets", "language", "files", "detector")  # для клиентов
 CONTINUATION_TIMEOUT_S = 10  # сколько ждать расшифровку продолжения после вопроса
 ADDRESSED_S = 20  # после обращения по имени следующие фразы в течение этого времени — кандидаты в вопросы
+PREDECESSOR_WAIT_S = 120  # сколько новый конвейер ждёт, пока прежний договорит свою фразу
+FLUSH_DELAY_S = 0.3  # звук доходит с задержкой: столько ещё слушаем, прежде чем оборвать фразу по «Стоп»
+# На процессоре фразы распознаются окнами до WINDOW_S секунд. Окно собрано, когда следующая фраза в него не влезает,
+# когда в нём уже столько речи — или когда первая фраза ждёт так долго (лектор замолчал)
+WINDOW_ENOUGH_S = 20
+WINDOW_WAIT_S = 25
+LOADING_LIMIT_S = 3600  # дольше модель не скачивают и не загружают: это уже зависание, обновлению оно не помеха
+BACKLOG_WARN_S = 90  # распознавание отстало от речи настолько — сказать об этом во время записи
 REMEMBERED_ANSWERS = 50  # столько последних вопросов можно переспросить у другой модели
 
 # Номера ответов общие для всех конвейеров: после перезапуска (смена настроек) хвост старого ответа
@@ -65,6 +73,13 @@ def cancel_answer(answer_id: int) -> None:
 class _Failure:
     def __init__(self, error: BaseException):
         self.error = error
+
+
+class _Drain:
+    """Метка в очереди фраз: всё, что сказали до неё, распознано."""
+
+    def __init__(self, token: object):
+        self.token = token
 
 
 class EarlyAnswer:
@@ -111,6 +126,9 @@ class Events(QObject):
 
     status = Signal(str, str)  # текст, вид: ok | busy | idle | error
     transcript = Signal(str)
+    # текст, начало и конец речи (time.monotonic), уверенность (avg_logprob, no_speech_prob) — для конспекта урока
+    phrase = Signal(str, float, float, object)
+    drained = Signal(object)  # метка из Pipeline.drain(): все фразы, сказанные до неё, уже пришли сигналом phrase
     question = Signal(int, str, str, str)  # номер ответа, вопрос, модель, сервис — открывается новое окно ответа
     answer_chunk = Signal(int, str)
     answer_done = Signal(int, str)  # номер ответа, расход токенов и примерная цена
@@ -123,8 +141,10 @@ class LimitReached(RuntimeError):
 
 
 class Pipeline:
-    def __init__(self, cfg: dict, events: Events, history: HistoryStore, usage: UsageStore | None = None):
+    def __init__(self, cfg: dict, events: Events, history: HistoryStore, usage: UsageStore | None = None,
+                 setup: autosetup.SetupFile | None = None):
         self._cfg = cfg
+        self._setup = setup  # что подобрано под этот ПК
         self._usage = usage or UsageStore(None)
         self._events = events
         self._history = history
@@ -134,6 +154,7 @@ class Pipeline:
         self._workers = ThreadPoolExecutor(max_workers=ASK_WORKERS, thread_name_prefix="ask")
         self._shots = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shot")
         self._stop = threading.Event()
+        self._loading_since: float | None = None
         self._paused = threading.Event()
         self._answering = 0  # сколько ответов сейчас пишется (каждый в своём окне)
         self._answering_lock = threading.Lock()
@@ -151,19 +172,67 @@ class Pipeline:
         self._asked: OrderedDict[int, dict] = OrderedDict()
         self._bank_shown: dict[int, float] = {}  # номер вопроса из банка ответов → когда его ответ показали
         self._audio_thread: threading.Thread | None = None
-        self._listening = False  # модель загружена и звук захватывается
+        self._asr_thread: threading.Thread | None = None
+        self._flushes: list[tuple[float, object]] = []  # (когда оборвать фразу, метка)
+        self._flush_lock = threading.Lock()
+        self.role = cfg["whisper"]["role"]
+        # Чем распознаётся на самом деле (CUDA могла не запуститься); None — нечем: роль без речи или ничего не вышло
+        self.rung = autosetup.Rung.of(cfg) if self.role == autosetup.SPEECH else None
+        self._plan: list[autosetup.Rung] = []  # что ещё попробовать, если эта модель откажет
+        self._transcriber: Transcriber | None = None
+        self._listening = False  # модель загружена и звук захватывается (без речи — просто готов)
+        self._recognizing = 0  # сколько фраз уже взяли из очереди и распознают прямо сейчас
+        self.recording = False  # идёт запись урока или дораспознаются её последние фразы
+        self._behind = False  # распознавание сильно отстало — об этом уже сказано
+        self._successor: Pipeline | None = None  # нас перезапускают: нераспознанное достанется ему
+        self._predecessor: threading.Thread | None = None  # распознавание прежнего конвейера: ещё договаривает фразу
+        self.lecture_quiet = False  # идёт запись конспекта и отвечать на вопросы не нужно
 
     # ---------- управление ----------
 
     def start(self) -> None:
-        threading.Thread(target=self._run_asr, name="asr", daemon=True).start()
+        self._asr_thread = threading.Thread(target=self._run_asr, name="asr", daemon=True)
+        self._asr_thread.start()
 
-    def stop(self) -> None:
+    def stop(self, successor: "Pipeline | None" = None) -> None:
+        """successor — конвейер с новыми настройками (ещё не запущенный): очередь нераспознанных фраз переходит ему,
+        иначе перезапуск посреди урока терял бы речь."""
+        self._successor = successor
         self._stop.set()
         self._workers.shutdown(wait=False, cancel_futures=True)
         self._shots.shutdown(wait=False, cancel_futures=True)
         if self._audio_thread is not None:
             self._audio_thread.join(timeout=2)  # даём закрыть аудиопоток до выхода интерпретатора
+        if successor is not None:
+            successor._predecessor = self._asr_thread
+            while True:
+                try:
+                    successor._phrases.put(self._phrases.get_nowait())
+                except queue.Empty:
+                    break
+
+    def wait_stopped(self, timeout: float) -> None:
+        """После stop(): дождаться, пока модель освободит память."""
+        if self._asr_thread is not None:
+            self._asr_thread.join(timeout)
+
+    def start_after(self, thread: threading.Thread) -> None:
+        """start(), но модель загрузится, только когда закончится этот поток (он сам держит модель в памяти)."""
+        self._predecessor = thread
+        self.start()
+
+    def pending(self, token: object) -> int:
+        """Сколько фраз осталось распознать до сигнала drained(token)."""
+        with self._phrases.mutex:
+            items = list(self._phrases.queue)
+            count = self._recognizing
+        for item in items:
+            if isinstance(item, _Drain):
+                if item.token == token:
+                    break
+            else:
+                count += 1
+        return count
 
     def update_config(self, cfg: dict) -> None:
         """Применяет настройки, не требующие перезагрузки модели распознавания (ИИ, пресет, скриншот, детектор)."""
@@ -173,6 +242,26 @@ class Pipeline:
             with self._clients_lock:
                 self._clients = {}
             self._workers.submit(self._warm_up_ai)
+
+    def drain(self, token: object) -> None:
+        """Просит распознать всё, что сказали до этого момента, — и начатую фразу тоже. Не ждёт: когда всё готово,
+        придёт сигнал drained(token) — после сигналов phrase этих фраз. Слушать дальше это не мешает."""
+        with self._flush_lock:
+            if self._audio_thread is not None and self._audio_thread.is_alive() and not self._stop.is_set():
+                self._flushes.append((time.monotonic() + FLUSH_DELAY_S, token))
+                return
+        if self._asr_thread is not None and self._asr_thread.is_alive() and (
+                self._predecessor is not None or not self._phrases.empty()):
+            self._phrases.put(_Drain(token))
+        else:
+            self._events.drained.emit(token)  # ещё (или уже) не слушаем — ждать нечего
+
+    def _flush_due(self, everything: bool = False) -> list[object]:
+        now = time.monotonic()
+        with self._flush_lock:
+            due = [token for moment, token in self._flushes if everything or moment <= now]
+            self._flushes = [(m, token) for m, token in self._flushes if token not in due]
+            return due
 
     def set_paused(self, paused: bool) -> None:
         if paused:
@@ -186,11 +275,40 @@ class Pipeline:
         if self._listening:
             self._status(*self._idle_status())
 
+    @property
+    def asr_model(self) -> str:
+        return self.rung.model if self.rung else ""
+
+    @property
+    def asr_device(self) -> str:
+        return self.rung.device if self.rung else ""
+
+    def vram_mb(self) -> int:
+        """Сколько видеопамяти примерно занимает модель: при новом подборе она освободится."""
+        return autosetup.VRAM_USED.get((self.rung.model, self.rung.compute_type), 0) \
+            if self._transcriber is not None and self.asr_device == "cuda" else 0
+
+    def answers_blocked(self) -> str:
+        """Почему сейчас нельзя отвечать на услышанное: role — речь не распознаётся, recording — процессор занят
+        конспектом, slow — не успевает за вопросом. Пусто — можно."""
+        if self.rung is None:
+            return "role"
+        if self.rung.device == "cpu" and self.recording:
+            return "recording"
+        speed = self._setup.speed_of(self.rung) if self._setup is not None else None
+        return "" if autosetup.answers_possible(self.rung, speed) else "slow"
+
     def _idle_status(self) -> tuple[str, str]:
+        if self.role != autosetup.SPEECH:
+            return msg(f"status.role_{self.role}"), "ok"
+        if self.rung is None:
+            return msg("status.no_speech"), "error"
         if self._paused.is_set():
             return msg("status.paused"), "idle"
         if not self._cfg["detector"]["auto_answer"]:
             return msg("status.listening_manual"), "ok"
+        if reason := self.answers_blocked():
+            return msg(f"status.listening_{reason}"), "ok"
         return msg("status.listening"), "ok"
 
     def ask_now(self) -> None:
@@ -248,37 +366,168 @@ class Pipeline:
     # ---------- потоки ----------
 
     def _run_asr(self) -> None:
-        self._status(msg("status.loading_model"), "busy")
-        transcriber = self._load_transcriber()
+        if self.role == autosetup.SPEECH:
+            self._status(msg("status.loading_model"), "busy")
+        if self._predecessor is not None:  # его последняя фраза должна прийти раньше наших
+            self._predecessor.join(timeout=PREDECESSOR_WAIT_S)
+            self._predecessor = None
+        transcriber = self._load_transcriber() if self.role == autosetup.SPEECH else None
         if transcriber is None or self._stop.is_set():
+            self._release_waiting()
+            if not self._stop.is_set():  # без распознавания остальное работает: слайды, отметки, вопросы текстом
+                self.rung = None
+                self._warm_up_ai()
+                self._listening = True
+                if self.role != autosetup.SPEECH:
+                    self.refresh_status()
             return
-        self._audio_thread = threading.Thread(target=self._run_audio, name="audio", daemon=True)
-        self._audio_thread.start()
+        audio = threading.Thread(target=self._run_audio, name="audio", daemon=True)
+        audio.start()
+        self._audio_thread = audio  # уже запущенный: stop() из другого потока сразу его ждёт
         self._warm_up_ai()
+        self._transcriber = transcriber
+        del transcriber  # иначе при смене модели на ходу в памяти остались бы обе
+        try:
+            self._recognize()
+        finally:
+            self._transcriber = None
+            self._audio_thread.join(timeout=2)  # он тоже мог отложить метку
+            self._release_waiting()
 
-        while not self._stop.is_set():
+    def _release_waiting(self) -> None:
+        """Распознавать больше некому: тех, кто ждёт последних фраз, отпускаем. Если есть преемник, дождутся его."""
+        if self._successor is not None:
+            return
+        while True:
             try:
-                audio, ended_at = self._phrases.get(timeout=0.5)
+                item = self._phrases.get_nowait()
             except queue.Empty:
+                break
+            if isinstance(item, _Drain):
+                self._events.drained.emit(item.token)
+
+    def _take(self, timeout: float) -> list | None:
+        """Что распознавать следующим: метка [_Drain] или фразы — одна, а на процессоре окно из нескольких.
+
+        Пока окно собирается, фразы лежат в очереди: «Стоп», перезапуск и подсчёт оставшихся видят их все.
+        """
+        queued = self._phrases
+        with queued.not_empty:
+            if not queued.queue:
+                queued.not_empty.wait(timeout)
+            count = self._window(queued.queue)
+            if not count:
+                if queued.queue:
+                    queued.not_empty.wait(timeout)
+                return None
+            items = [queued.queue.popleft() for _ in range(count)]
+            self._recognizing = 0 if isinstance(items[0], _Drain) else count
+        return items
+
+    def _window(self, items: deque) -> int:
+        """Сколько фраз из начала очереди распознать одним проходом; 0 — окно ещё собирается."""
+        if not items:
+            return 0
+        if isinstance(items[0], _Drain) or self.asr_device != "cpu":
+            return 1
+        count, seconds = 0, 0.0
+        for item in items:
+            if isinstance(item, _Drain):  # этих фраз ждут — дальше не собираем
+                return count
+            length = len(item[0]) / 16000 + (JOIN_GAP_S if count else 0)
+            if count and seconds + length > WINDOW_S:
+                return count
+            count, seconds = count + 1, seconds + length
+        # Если отвечать на вопросы можно, ждать соседей нельзя: склеиваем только то, что уже накопилось
+        ready = (seconds >= WINDOW_ENOUGH_S or not self.answers_blocked()
+                 or time.monotonic() - items[0][1] >= WINDOW_WAIT_S)
+        return count if ready else 0
+
+    def _recognize(self) -> None:
+        while not self._stop.is_set():
+            items = self._take(timeout=0.5)
+            if items is None:
+                continue
+            if isinstance(items[0], _Drain):
+                self._events.drained.emit(items[0].token)
                 continue
             started = time.monotonic()
             names = user_names(self._cfg)
             try:
-                text = transcriber.transcribe(audio, hotwords=", ".join(names))
+                results = self._transcribe([audio for audio, _ in items], ", ".join(names))
+                log.info("Распознано: фраз %d, %.1f c звука за %.2f c", len(items),
+                         sum(len(audio) for audio, _ in items) / 16000, time.monotonic() - started)
+                for (audio, ended_at), (text, quality) in zip(items, results):
+                    if text:
+                        self._heard(text, quality, len(audio) / 16000, ended_at, names)
+                    self._recognizing -= 1
+            finally:
+                self._recognizing = 0
+            self._check_backlog()
+
+    def _transcribe(self, phrases: list, hotwords: str) -> list[tuple[str, tuple | None]]:
+        """[(текст, уверенность)] по порядку фраз. Если модель отказала посреди урока (кончилась видеопамять, сбросился
+        драйвер), переходит на следующую по плану и распознаёт те же фразы заново — они не теряются."""
+        for attempt in itertools.count():
+            transcriber = self._transcriber
+            try:
+                if len(phrases) > 1 and not attempt:
+                    return transcriber.transcribe_joined(phrases, hotwords)
+                return [(transcriber.transcribe(audio, hotwords=hotwords), transcriber.quality) for audio in phrases]
             except Exception:
-                log.exception("Ошибка распознавания")
-                continue
-            if not text:
-                continue
-            log.info("Фраза (%.1f c звука, распознано за %.2f c): %s", len(audio) / 16000, time.monotonic() - started, text)
-            lines = self._remember(text)
-            phrase_id = self._log_phrase(text)
-            self._events.transcript.emit(text)
-            if self._cfg["detector"]["auto_answer"] and self._is_candidate(text, names) and not self._stop.is_set():
-                try:
-                    self._workers.submit(self._on_candidate, lines, ended_at, phrase_id, self._recent[-1][0])
-                except RuntimeError:  # конвейер остановили, пока распознавалась фраза (выход или перезапуск)
-                    return
+                log.exception("Ошибка распознавания (%s)", self.rung)
+            if not attempt:
+                continue  # разовый сбой — ещё раз, по одной фразе
+            if self.asr_device != "cuda" or self._stop.is_set():
+                break
+            self._transcriber = transcriber = None  # освободить видеопамять до загрузки следующей
+            self._status(msg("status.next_model"), "busy")
+            if (loaded := self._load_next()) is None:
+                break
+            self._transcriber = loaded
+            self.refresh_status()
+        if self._transcriber is None:  # распознавать больше нечем; слайды и отметки записываются дальше
+            self.rung = None
+            self._stop_listening()
+        return [("", None)] * len(phrases)
+
+    def _stop_listening(self) -> None:
+        if self._stop.is_set():
+            return
+        self._status(*self._idle_status())
+        self._stop.set()
+
+    def _heard(self, text: str, quality: tuple | None, seconds: float, ended_at: float, names: list[str]) -> None:
+        log.info("Фраза (%.1f c): %s", seconds, text)
+        lines = self._remember(text)
+        phrase_id = self._log_phrase(text)
+        self._events.transcript.emit(text)
+        # ended_at — когда сегментатор дослушал паузу после фразы; сама речь кончилась на паузу раньше
+        spoken_end = ended_at - self._cfg["audio"]["min_silence_ms"] / 1000
+        self._events.phrase.emit(text, spoken_end - seconds, spoken_end, quality)
+        if (self._cfg["detector"]["auto_answer"] and not self.lecture_quiet and not self.answers_blocked()
+                and self._is_candidate(text, names) and not self._stop.is_set()):
+            try:
+                self._workers.submit(self._on_candidate, lines, ended_at, phrase_id, self._recent[-1][0])
+            except RuntimeError:  # конвейер остановили, пока распознавалась фраза (выход или перезапуск)
+                pass
+
+    def backlog(self) -> float:
+        """На сколько секунд распознавание отстало от речи: сколько уже ждёт самая давняя фраза в очереди."""
+        with self._phrases.mutex:
+            first = next((item for item in self._phrases.queue if not isinstance(item, _Drain)), None)
+        return max(0.0, time.monotonic() - first[1]) if first is not None else 0.0
+
+    def _check_backlog(self) -> None:
+        behind = self.backlog()
+        if self.recording and behind > BACKLOG_WARN_S:
+            if not self._behind and self._setup is not None and self.rung is not None:
+                self._setup.add_struggled(self.rung)  # при следующем подборе — ступенью ниже
+            self._behind = True
+            self._status(msg("status.behind", minutes=max(1, round(behind / 60))), "busy")
+        elif self._behind and behind < BACKLOG_WARN_S / 3:
+            self._behind = False
+            self.refresh_status()
 
     def _is_candidate(self, text: str, names: list[str]) -> bool:
         """Похоже на вопрос — или к пользователю обратились по имени (в этой фразе или чуть раньше)."""
@@ -292,22 +541,51 @@ class Pipeline:
         return looks_like_question(text) or now < self._addressed_until or self._bank_hit(text) is not None
 
     def _load_transcriber(self) -> Transcriber | None:
-        w = self._cfg["whisper"]
-        language = self._cfg["language"]["speech"]
+        """Модель из настроек, а если она не запускается на этом ПК — следующая подходящая (autosetup.load_plan)."""
+        hw = hardware.detect()
+        self._threads = hardware.threads(hw)
+        wanted = autosetup.Rung.of(self._cfg)
+        self._plan = autosetup.load_plan(wanted, hw, self._setup.rung if self._setup is not None else None)
+        if not self._plan:
+            self._status(msg("status.no_speech"), "error")
+        return self._load_next()
+
+    @property
+    def loading(self) -> bool:
+        """Модель скачивается или загружается."""
+        since = self._loading_since
+        return since is not None and time.monotonic() - since < LOADING_LIMIT_S
+
+    def _load_next(self) -> Transcriber | None:
+        self._loading_since = time.monotonic()
         try:
-            return Transcriber(w["model"], w["device"], w["compute_type"], language, w["beam_size"])
-        except Exception as e:
-            log.exception("Whisper не запустился на %s", w["device"])
-            if w["device"] == "cpu":
-                self._status(msg("status.whisper_failed", error=e), "error")
-                return None
-        self._status(msg("status.cpu_fallback"), "busy")
-        try:
-            return Transcriber(w["model"], "cpu", "int8", language, w["beam_size"])
-        except Exception as e:
-            log.exception("Whisper не запустился и на CPU")
-            self._status(msg("status.whisper_failed", error=e), "error")
-            return None
+            return self._load_first_working()
+        finally:
+            self._loading_since = None
+
+    def _load_first_working(self) -> Transcriber | None:
+        error = None
+        while self._plan and not self._stop.is_set():
+            self.rung = rung = self._plan.pop(0)
+            try:
+                if not models.ensure_in_background(rung.model, self._show_download, self._stop.is_set):
+                    return None
+                return Transcriber(models.ensure(rung.model), rung.device, rung.compute_type,
+                                   self._cfg["language"]["speech"], rung.beam_size, cpu_threads=self._threads)
+            except Exception as e:
+                log.exception("Whisper не запустился: %s", rung)
+                error = e
+                if rung.device == "cuda" and autosetup.cuda_broken(e):
+                    self._plan = [r for r in self._plan if r.device != "cuda"]
+                if rung.device == "cuda" and self._plan and self._plan[0].device == "cpu":
+                    self._status(msg("status.cpu_fallback"), "busy")
+        if error is not None:
+            self._status(msg("status.whisper_failed", error=error), "error")
+        return None
+
+    def _show_download(self, done: float, total: float) -> None:
+        self._status(msg("status.downloading", percent=int(done / total * 100) if total else 0, total=f"{total:.0f}"),
+                     "busy")
 
     def _run_audio(self) -> None:
         a = self._cfg["audio"]
@@ -326,15 +604,29 @@ class Pipeline:
         try:
             while not self._stop.is_set():
                 chunk = capture.read(timeout=0.1)
+                flushes = self._flush_due()
                 if self._paused.is_set():
                     segmenter.reset()
+                    for token in flushes:
+                        self._phrases.put(_Drain(token))
                     continue
                 phrases = segmenter.feed(chunk) if chunk is not None else [segmenter.flush_if_idle()]
                 self._last_onset = segmenter.last_onset
                 for phrase in phrases:
                     if phrase is not None:
                         self._phrases.put((phrase, time.monotonic()))
+                if flushes:
+                    if (phrase := segmenter.flush()) is not None:
+                        # Паузы после фразы не было, а время речи считается от её конца — как будто пауза прошла
+                        self._phrases.put((phrase, time.monotonic() + a["min_silence_ms"] / 1000))
+                    for token in flushes:
+                        self._phrases.put(_Drain(token))
         finally:
+            # Перезапуск посреди фразы: начало распознает преемник
+            if self._successor is not None and not self._paused.is_set() and (phrase := segmenter.flush()) is not None:
+                self._phrases.put((phrase, time.monotonic() + a["min_silence_ms"] / 1000))
+            for token in self._flush_due(everything=True):
+                self._phrases.put(_Drain(token))
             capture.close()
 
     # ---------- вопросы и ответы ----------

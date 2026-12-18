@@ -1,34 +1,35 @@
-"""Распознавание речи faster-whisper (CTranslate2) на видеокарте."""
+"""Распознавание речи faster-whisper (CTranslate2) на видеокарте или процессоре."""
 
 import logging
 import os
-import re
+import time
 from pathlib import Path
 
 import numpy as np
 
+from . import hallucinations
 from .audio import SAMPLE_RATE
 
 log = logging.getLogger(__name__)
 
-# Типичные «галлюцинации» Whisper на шуме и музыке — такие фразы выбрасываем.
-HALLUCINATIONS = (
-    "субтитры сделал",
-    "субтитры создавал",
-    "редактор субтитров",
-    "продолжение следует",
-    "спасибо за просмотр",
-    "подписывайтесь на канал",
-    "thanks for watching",
-    "thank you for watching",
-    "subtitles by",
-    "amara.org",
-)
-_HAS_LETTERS = re.compile(r"\w", re.UNICODE)
+# Между фразами, склеенными в одно окно, — тишина: Whisper видит границу, а слова не прилипают к чужой фразе
+JOIN_GAP_S = 0.5
+WINDOW_S = 25  # длина окна вместе с паузами. Whisper читает звук кусками по 30 с; запас — чтобы не начинал второй
+WORD_MIN_S = 0.1  # слово, которое кончилось позже начала фразы на столько, — уже из неё
+TAIL_LOST_S = 3  # слова кончились за столько секунд до конца речи — Whisper бросил окно на середине, читаем дальше
+
+# Для замера скорости: столько токенов в секунду занимает речь лектора (медиана — 4, у быстрых — больше)
+SPEECH_TOKENS_PER_S = 5
+
+_dll_dirs_added = False
 
 
 def add_cuda_dll_dirs() -> None:
     """cuBLAS из pip-пакета nvidia-cublas-cu12 лежит в site-packages/nvidia/*/bin — показываем его загрузчику DLL."""
+    global _dll_dirs_added
+    if _dll_dirs_added:
+        return
+    _dll_dirs_added = True
     try:
         import nvidia
     except ImportError:
@@ -40,19 +41,22 @@ def add_cuda_dll_dirs() -> None:
 
 
 class Transcriber:
-    def __init__(self, model: str, device: str, compute_type: str, language: str, beam_size: int):
+    def __init__(self, model: str, device: str, compute_type: str, language: str, beam_size: int,
+                 cpu_threads: int = 0):
+        """model — название или папка со скачанной моделью; cpu_threads — 0: сколько решит CTranslate2 (4)."""
         add_cuda_dll_dirs()
         from faster_whisper import WhisperModel
 
         log.info("Загрузка Whisper %s на %s (%s)…", model, device, compute_type)
-        self._model = WhisperModel(model, device=device, compute_type=compute_type)
+        self._model = WhisperModel(model, device=device, compute_type=compute_type,
+                                   cpu_threads=cpu_threads if device == "cpu" else 0)
         self._language = None if language in ("", "auto") else language
         self._beam_size = beam_size
+        self.quality: tuple[float, float] | None = None  # (avg_logprob, no_speech_prob) последней фразы
         # Прогрев: первый вызов на GPU заметно медленнее, а заодно сразу видно, что CUDA работает.
         self.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32))
 
-    def transcribe(self, audio: np.ndarray, hotwords: str = "") -> str:
-        """hotwords — слова, которые стоит ожидать в речи (например, имя пользователя): так Whisper пишет их верно."""
+    def _segments(self, audio: np.ndarray, hotwords: str = "", **options):
         segments, _ = self._model.transcribe(
             audio,
             language=self._language,
@@ -61,8 +65,69 @@ class Transcriber:
             condition_on_previous_text=False,
             without_timestamps=True,
             hotwords=hotwords or None,
+            **options,
         )
-        text = " ".join(s.text.strip() for s in segments).strip()
-        if not _HAS_LETTERS.search(text) or any(h in text.lower() for h in HALLUCINATIONS):
-            return ""
-        return text
+        return segments
+
+    def transcribe(self, audio: np.ndarray, hotwords: str = "") -> str:
+        """hotwords — слова, которые стоит ожидать в речи (например, имя пользователя): так Whisper пишет их верно."""
+        segments = list(self._segments(audio, hotwords))
+        self.quality = _quality(segments)
+        return hallucinations.clean(" ".join(s.text.strip() for s in segments))
+
+    def transcribe_joined(self, phrases: list[np.ndarray], hotwords: str = "") -> list[tuple[str, tuple | None]]:
+        """Несколько фраз за один проход: [(текст, уверенность)] для каждой, в том же порядке.
+
+        Whisper тратит на любую фразу как на 30 секунд звука, поэтому на процессоре 25 секунд речи подряд стоят почти
+        столько же, сколько одно «запишите». Слова раскладываются обратно по фразам по времени, когда они прозвучали.
+        """
+        if len(phrases) == 1:
+            return [(self.transcribe(phrases[0], hotwords), self.quality)]
+        gap = np.zeros(int(JOIN_GAP_S * SAMPLE_RATE), dtype=np.float32)
+        parts, starts, position = [], [], 0.0
+        for phrase in phrases:
+            if parts:
+                parts.append(gap)
+                position += JOIN_GAP_S
+            starts.append(position)
+            parts.append(phrase)
+            position += len(phrase) / SAMPLE_RATE
+        segments = []
+        for segment in self._segments(np.concatenate(parts), hotwords, word_timestamps=True):
+            segments.append(segment)
+            # Дальше идти незачем: иначе Whisper ещё раз прочитает конец окна — вдвое дольше и с выдумками на тишине
+            if not segment.words or segment.words[-1].end >= position - TAIL_LOST_S:
+                break
+        words: list[list[str]] = [[] for _ in phrases]
+        sources: list[list] = [[] for _ in phrases]
+        index = 0
+        for segment in segments:
+            for word in segment.words or ():
+                # Смотрим на конец слова: началом первого слова фразы Whisper часто считает конец предыдущего, ещё до
+                # паузы. Порядок слов при этом не меняется никогда
+                while index + 1 < len(phrases) and word.end >= starts[index + 1] + WORD_MIN_S:
+                    index += 1
+                words[index].append(word.word)
+                if segment not in sources[index]:
+                    sources[index].append(segment)
+        return [(hallucinations.clean("".join(w).strip()), _quality(s)) for w, s in zip(words, sources)]
+
+    def measure(self, seconds: float, joined: bool = False) -> float:
+        """Сколько секунд распознаётся кусок речи такой длины.
+
+        Вместо записи чьего-то голоса — шум, а расшифровка заставляется быть такой длины, какой она бывает у лектора:
+        время зависит от числа слов, а не от их смысла. Настройки — те же, что в работе.
+        """
+        tokens = round(seconds * SPEECH_TOKENS_PER_S)
+        noise = np.random.default_rng(1).normal(0, 0.05, int(seconds * SAMPLE_RATE)).astype(np.float32)
+        end_of_text = self._model.hf_tokenizer.token_to_id("<|endoftext|>")
+        started = time.perf_counter()
+        # log_prob_threshold и прочие пороги выключены: на шуме Whisper переспрашивал бы себя по шесть раз
+        next(iter(self._segments(noise, word_timestamps=joined, max_new_tokens=tokens, temperature=0.0,
+                                 suppress_tokens=[-1, end_of_text], log_prob_threshold=None,
+                                 compression_ratio_threshold=None, no_speech_threshold=None)), None)
+        return time.perf_counter() - started
+
+
+def _quality(segments: list) -> tuple[float, float] | None:
+    return (min(s.avg_logprob for s in segments), max(s.no_speech_prob for s in segments)) if segments else None

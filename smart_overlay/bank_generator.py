@@ -14,6 +14,7 @@ from contextlib import closing
 
 from . import answer_bank
 from .answer_bank import AnswerBank, BankItem
+from .config import find_preset
 from .i18n import msg
 from .llm import make_client, provider
 from .usage import Usage, format_cost
@@ -49,6 +50,8 @@ class _Job:
 
 
 class BankJobs:
+    """preset во всех методах — id пресета."""
+
     def __init__(self, get_cfg: Callable[[], dict], usage=None, client_factory: Callable | None = None):
         """client_factory(cfg, on_usage) — для тестов; по умолчанию клиент выбранной в настройках модели."""
         self._get_cfg = get_cfg
@@ -62,6 +65,10 @@ class BankJobs:
     def bank(self, preset: str) -> AnswerBank:
         with self._lock:
             return answer_bank.load_bank(preset)
+
+    @property
+    def busy(self) -> bool:
+        return any(job.running for job in list(self._jobs.values()))
 
     def state(self, preset: str) -> dict | None:
         job = self._jobs.get(preset)
@@ -135,7 +142,7 @@ class BankJobs:
     def _preset_cfg(self, preset: str) -> dict | None:
         """Настройки, в которых этот пресет активен: инструкции и файлы контекста берутся его."""
         cfg = self._get_cfg()
-        if not any(p["name"] == preset for p in cfg["presets"]["items"]):
+        if find_preset(cfg, preset) is None:
             return None
         cfg = {**cfg, "presets": {**cfg["presets"], "active": preset}}
         return copy.deepcopy(cfg)

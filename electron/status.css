@@ -10,6 +10,11 @@
   --busy: #facc15;
   --idle: #9ca3af;
   --error: #f87171;
+  --recording: #ef4444;
+  --recording-answers: #a855f7;
+  --bg-raised: #1c1c23;
+  --line: rgba(255, 255, 255, 0.08);
+  --question: #fcd34d;
   color-scheme: dark;
 }
 
@@ -27,9 +32,10 @@ html, body {
 }
 
 #root {
-  display: flex; /* ширина окна — по содержимому панели */
+  display: flex;
   flex-direction: column;
-  width: max-content;
+  /* Ширина постоянная: длинное состояние обрезается, а не раздвигает панель, и она не прыгает по экрану */
+  width: calc(var(--fs) * 16 + 364px);
   -webkit-app-region: drag;
 }
 
@@ -45,8 +51,14 @@ body.moving #root { outline: 2px dashed var(--accent-strong); outline-offset: -2
   white-space: nowrap;
 }
 
-#state { display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 260px; }
+#state {
+  display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; height: 28px;
+  padding: 0 8px 0 6px; margin-left: -6px; border-radius: 7px; background: transparent; color: inherit; text-align: left;
+}
+#state:hover { background: rgba(255, 255, 255, 0.07); }
+#state:active { transform: none; }
 #status-text { overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--fs) - 1pt); }
+#state.paused #status-text { color: var(--muted); }
 
 #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex-shrink: 0; position: relative; }
 #dot::after { /* мягкая «пульсация», пока программа слушает или думает */
@@ -57,6 +69,9 @@ body[data-kind="busy"] #dot { background: var(--busy); }
 body[data-kind="error"] #dot { background: var(--error); }
 body[data-kind="idle"] #dot { background: var(--idle); }
 body[data-kind="ok"] #dot::after, body[data-kind="busy"] #dot::after { animation: pulse 1.8s ease-out infinite; }
+body.recording #dot { background: var(--recording); } /* записывается конспект */
+body.recording-answers #dot { background: var(--recording-answers); } /* конспект и автоответы */
+body.recording #dot::after, body.recording-answers #dot::after { animation: pulse 1.8s ease-out infinite; }
 @keyframes pulse { from { opacity: 0.45; transform: scale(0.6); } to { opacity: 0; transform: scale(1.6); } }
 body[data-kind="error"] #status-text { color: var(--error); }
 
@@ -78,12 +93,16 @@ button:active { transform: scale(0.93); }
   font-size: calc(var(--fs) - 2pt);
   font-weight: 500;
 }
+.tag { flex: 0 1 auto; min-width: 0; max-width: calc(var(--fs) * 9); overflow: hidden; text-overflow: ellipsis; }
 .tag:hover { background: rgba(185, 173, 255, 0.24); color: #fff; }
+.tag.open { background: rgba(185, 173, 255, 0.3); color: #fff; }
+.tag.empty { background: rgba(255, 255, 255, 0.06); color: var(--muted); font-weight: 400; }
 .tag:empty { display: none; }
 
 .divider { width: 1px; height: 20px; background: rgba(255, 255, 255, 0.09); margin: 0 3px; }
 
-#tools { display: flex; gap: 2px; }
+#tools { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: auto; }
+#tools .divider { margin: 0 2px; }
 .tool {
   width: 30px;
   height: 30px;
@@ -98,15 +117,14 @@ button:active { transform: scale(0.93); }
 .tool.on:hover { background: rgba(139, 123, 255, 0.34); }
 .tool.attention { background: rgba(250, 204, 21, 0.2); color: #fde68a; }
 
-#listen .when-off { display: none; }
-#listen.paused .when-on { display: none; }
-#listen.paused .when-off { display: grid; }
-#listen span { display: grid; place-items: center; }
 
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 svg.filled { fill: currentColor; stroke: none; }
-#listen svg { width: 15px; height: 15px; }
-#glass .dot { fill: currentColor; stroke: none; }
+#glass .dot, #lecture .dot { fill: currentColor; stroke: none; }
+#lecture.rec { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+#lecture.rec:hover { background: rgba(239, 68, 68, 0.32); color: #fff; }
+#lecture.rec .dot { animation: rec-pulse 1.6s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.25; } }
 #glass.busy svg { animation: wiggle 0.9s ease-in-out infinite; }
 @keyframes wiggle { 50% { transform: rotate(-12deg); } }
 
@@ -119,17 +137,88 @@ svg.filled { fill: currentColor; stroke: none; }
   white-space: normal;
 }
 
-#drawer, #hint { width: 0; min-width: 100%; } /* по ширине панели, не раздвигают её */
-#drawer {
+#hint { width: 0; min-width: 100%; } /* по ширине панели, не раздвигает её */
+.drawer {
+  width: 100%;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   padding: 8px 12px 10px;
   max-height: 240px;
   overflow-y: auto;
   -webkit-app-region: no-drag;
   user-select: text;
-  animation: drawer 180ms ease-out;
+  animation: drawer 200ms ease-out;
 }
-@keyframes drawer { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes drawer { from { opacity: 0; } to { opacity: 1; } } /* окно само выдвигается — блок только проявляется */
+
+/* Предмет идущей записи: строка под панелью, пока он не подтверждён — заметная */
+#subject {
+  width: 0; min-width: calc(100% - 12px); margin: 0 6px 6px; padding: 4px 10px; border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05); color: var(--muted); font-size: calc(var(--fs) - 2pt); text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#subject:hover { background: rgba(255, 255, 255, 0.1); color: var(--text); }
+#subject:active { transform: none; }
+#subject.unset { background: rgba(250, 204, 21, 0.14); color: #fde68a; }
+#subject.unset:hover { background: rgba(250, 204, 21, 0.24); }
+
+#drawer { max-height: 240px; }
+#picker { display: grid; gap: 2px; padding: 6px 8px 8px; max-height: 260px; user-select: none; }
+.pick {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px; border-radius: 7px;
+  background: transparent; color: var(--text); text-align: left; font-size: calc(var(--fs) - 1pt);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pick::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+.pick.checked { color: #e4dfff; font-weight: 600; }
+.pick.checked::before { background: var(--accent); }
+.pick:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.pick:disabled { color: var(--faint); cursor: default; }
+.pick:active { transform: none; }
+#question { max-height: none; overflow: visible; user-select: none; }
+#question + #drawer:not([hidden]) { border-top-color: rgba(255, 255, 255, 0.04); }
+
+/* ---------- спросить текстом ---------- */
+
+button.icon {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 6px; border-radius: 8px;
+  background: var(--accent-strong); color: #fff;
+}
+#field {
+  display: flex; align-items: flex-end; gap: 6px; padding: 5px 5px 5px 11px; border-radius: 10px;
+  background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow 140ms;
+}
+#field:focus-within { box-shadow: inset 0 0 0 1px rgba(139, 123, 255, 0.7), 0 0 0 3px rgba(139, 123, 255, 0.15); }
+#input {
+  flex: 1; min-height: 28px; max-height: 140px; padding: 4px 0; border: none; outline: none; resize: none;
+  background: transparent; color: var(--text); font: inherit; line-height: 1.45; user-select: text;
+}
+#input::placeholder { color: var(--faint); }
+#send:hover { background: #9d8fff; }
+#send:disabled { opacity: 0.35; cursor: default; transform: none; }
+#question-hint { margin: 6px 2px 0; color: var(--faint); font-size: calc(var(--fs) - 2.5pt); }
+#bank { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+#bank-title {
+  margin: 0 2px 4px; color: var(--muted); font-size: calc(var(--fs) - 2.5pt); font-weight: 600;
+  letter-spacing: 0.02em; text-transform: uppercase;
+}
+#items { max-height: 200px; overflow-y: auto; }
+#nothing { margin: 2px; color: var(--faint); font-size: calc(var(--fs) - 1pt); }
+.item {
+  display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 5px 8px; border-radius: 8px;
+  background: transparent; color: var(--text); text-align: left;
+}
+.item:hover, .item.picked { background: rgba(185, 173, 255, 0.1); }
+.item.picked .num { background: var(--accent-strong); color: #fff; }
+.item:active { transform: none; }
+.num {
+  flex-shrink: 0; min-width: 26px; height: 20px; margin-top: 1px; padding: 0 6px; border-radius: 5px;
+  background: rgba(185, 173, 255, 0.13); color: #cfc7ff; font-size: calc(var(--fs) - 2pt); font-weight: 600;
+  line-height: 20px; text-align: center;
+}
+.q { flex: 1; min-width: 0; font-size: calc(var(--fs) - 1pt); white-space: normal; }
+.q mark { background: none; color: var(--question); }
+
+/* ---------- распознанная речь ---------- */
 
 #phrases { display: grid; gap: 5px; }
 .phrase { color: #b6b6c0; font-size: calc(var(--fs) - 1pt); line-height: 1.4; white-space: normal; animation: text-in 300ms ease-out both; }

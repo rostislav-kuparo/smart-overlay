@@ -23,7 +23,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import answer_bank, app_windows
 from .bank_generator import BankJobs
-from .config import CONFIG_PATH, LOCAL_DIR, LOG_PATH, ConfigStore, restart_needed, schema_json, validate
+from .config import (
+    CONFIG_PATH, LOCAL_DIR, LOG_PATH, ConfigStore, find_preset, restart_needed, schema_json, validate, visible_presets,
+)
 from .context_files import MAX_FILE_BYTES, store_upload
 from .history import HistoryStore
 from .i18n import get_language, msg, web_messages
@@ -35,6 +37,7 @@ PACKAGE_DIR = Path(__file__).parent
 PAGES = {
     "/": PACKAGE_DIR / "web" / "settings.html",
     "/history": PACKAGE_DIR / "web" / "history.html",
+    "/setup": PACKAGE_DIR / "web" / "setup.html",
 }
 ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
 CONTROLS = ("listening", "overlay_visible", "move_mode")
@@ -84,23 +87,6 @@ def _first(query: dict, name: str, default: str = "") -> str:
     return query.get(name, [default])[0]
 
 
-def _follow_preset_renames(old: dict, new: dict) -> None:
-    """Банк ответов хранится по названию пресета: переименовали пресет — переносим и банк.
-
-    Как и активный пресет в config.validate, переименование узнаём по месту в списке.
-    """
-    before = [p["name"] for p in old["presets"]["items"]]
-    after = [p["name"] for p in new["presets"]["items"]]
-    if len(before) != len(after):
-        return
-    for was, now in zip(before, after):
-        if was != now and was not in after and now not in before:
-            try:
-                answer_bank.rename_bank(was, now)
-            except OSError:
-                log.exception("Не удалось перенести банк ответов «%s» → «%s»", was, now)
-
-
 class SettingsServer:
     def __init__(
         self,
@@ -112,7 +98,10 @@ class SettingsServer:
         on_history_ask: Callable[[dict], None],
         set_hotkeys_enabled: Callable[[bool], None],
         usage=None,
+        telegram=None,
     ):
+        self._telegram = telegram  # telegram_link.TelegramLink
+        self.fitting = None  # setup_flow.SetupFlow — подбор модели под ПК
         self._usage = usage
         self._store = store
         self.banks = BankJobs(store.get, usage)
@@ -147,7 +136,8 @@ class SettingsServer:
         """Открывает окно настроек или истории. Если оно уже открыто — разворачивает и поднимает его."""
         if self.window_opener is not None and self.window_opener(page, self.url(page)):
             return
-        titles = app_windows.HISTORY_TITLES if page == "/history" else app_windows.SETTINGS_TITLES
+        titles = {"/history": app_windows.HISTORY_TITLES, "/setup": app_windows.SETUP_TITLES}.get(
+            page, app_windows.SETTINGS_TITLES)
         with self._open_lock:
             if existing := app_windows.find(titles):
                 app_windows.focus(existing[0])
@@ -168,6 +158,7 @@ class SettingsServer:
         self._page_loaded("/")
         cfg = self._store.get()
         values = copy.deepcopy(cfg)
+        values["presets"]["items"] = visible_presets(values)  # спрятанные странице не нужны: сохранение их не тронет
         for name in PROVIDER_NAMES:
             values[name]["api_key"] = None  # сам ключ в браузер не отдаём
         return {
@@ -201,7 +192,10 @@ class SettingsServer:
         return {**self._get_status(), "history_version": self._history.version, "claude_today": round(spent, 4)}
 
     def save_settings(self, body: dict) -> tuple[int, dict]:
-        """Принимает только изменённые поля — так правки из трея и мыши не затираются старыми значениями."""
+        """Принимает только изменённые поля — так правки из трея и мыши не затираются старыми значениями.
+
+        Пресеты сливаются по id (config._validate_presets): пока страница открыта, к ним мог добавиться конспект.
+        """
 
         def change(cfg: dict) -> dict:
             new, errors = validate(body.get("values") or {}, cfg)
@@ -213,7 +207,6 @@ class SettingsServer:
             old, new = self._store.update(change)
         except _Rejected as e:
             return 400, {"ok": False, "errors": e.errors}
-        _follow_preset_renames(old, new)
         self._on_changed(old, new)
         restart = restart_needed(old, new)
         log.info("Настройки сохранены%s", " — перезапуск распознавания" if restart else "")
@@ -259,9 +252,9 @@ class SettingsServer:
     # ---------- банк ответов пресета ----------
 
     def _bank_preset(self, raw) -> str | None:
-        """Банк есть только у сохранённого пресета: название приходит из окна настроек — сверяем с настройками."""
-        name = str(raw or "")
-        return name if any(p["name"] == name for p in self._store.get()["presets"]["items"]) else None
+        """Банк есть только у сохранённого пресета: id приходит из окна настроек — сверяем с настройками."""
+        preset_id = str(raw or "")
+        return preset_id if find_preset(self._store.get(), preset_id) else None
 
     def _bank_reply(self, preset: str, bank: answer_bank.AnswerBank | None = None, **extra) -> tuple[int, dict]:
         bank = bank if bank is not None else self.banks.bank(preset)
@@ -310,6 +303,33 @@ class SettingsServer:
         except KeyError:
             return 200, {"ok": False, "message": msg("error.invalid")}
         return 404, {"ok": False}
+
+    # ---------- группа в Telegram ----------
+
+    def get_telegram(self, query: dict) -> dict:
+        return {"ok": True, **self._telegram.state()} if self._telegram is not None else {"ok": False}
+
+    def telegram_action(self, path: str, body: dict) -> tuple[int, dict]:
+        """Применяется сразу, мимо «Сохранить»: за каждым действием стоит запрос к серверу или очередь."""
+        if self._telegram is None:
+            return 404, {"ok": False}
+        message = self._telegram.action(path, body)
+        if message is None:
+            return 404, {"ok": False}
+        return 200, {"ok": not message, "message": message, **self._telegram.state()}
+
+    # ---------- подбор модели под ПК ----------
+
+    def get_setup(self, query: dict) -> dict:
+        self._page_loaded("/setup")
+        return self.fitting.state() if self.fitting is not None else {"ok": False}
+
+    def setup_action(self, name: str, body: dict) -> tuple[int, dict]:
+        if name == "open":
+            self.open_window("/setup")
+            return 200, {"ok": True}
+        done = self.fitting is not None and self.fitting.action(name, body)
+        return (200 if done else 404), {"ok": done}
 
     def set_hotkeys(self, body: dict) -> tuple[int, dict]:
         # Пока пользователь записывает сочетание, наши глобальные клавиши отключены — иначе Windows
@@ -430,6 +450,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/history": self.owner.get_history,
             "/api/history/phrases": self.owner.get_phrases,
             "/api/bank": self.owner.get_bank,
+            "/api/telegram": self.owner.get_telegram,
+            "/api/setup": self.owner.get_setup,
         }
         if url.path not in routes:
             return self._json(404, {"ok": False})
@@ -453,12 +475,17 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/context-files": self.owner.upload_context_file,
             "/api/hotkeys": self.owner.set_hotkeys,
             "/api/open-settings": self.owner.open_settings,
+            "/api/ping": lambda body: (200, {"ok": True}),  # запуск к уроку: программа уже работает
             "/api/history/ask": self.owner.history_ask,
             "/api/history/delete": self.owner.history_delete,
             "/api/history/clear": self.owner.history_clear,
         }
         if url.path.startswith("/api/bank/"):
             return self._json(*self.owner.bank_action(url.path.removeprefix("/api/bank/"), body))
+        if url.path.startswith("/api/setup/"):
+            return self._json(*self.owner.setup_action(url.path.removeprefix("/api/setup/"), body))
+        if url.path.startswith("/api/telegram/"):
+            return self._json(*self.owner.telegram_action(url.path.removeprefix("/api/telegram/"), body))
         if url.path not in routes:
             return self._json(404, {"ok": False})
         self._json(*routes[url.path](body))

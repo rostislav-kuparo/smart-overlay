@@ -249,7 +249,7 @@ def test_context_toggle_drops_files(tmp_path, monkeypatch):
     from smart_overlay.llm import build_pack
     cfg = copy.deepcopy(DEFAULTS)
     record = context_files.store_upload("лекція.txt", "Реквізити – це складові частини документа.".encode())
-    cfg["presets"] = {"active": "Пара", "items": [{"name": "Пара", "context": "", "files": [record]}]}
+    cfg["presets"] = {"active": "Пара", "items": [{"id": "Пара", "name": "Пара", "context": "", "files": [record]}]}
     assert build_pack(cfg).names == ["лекція.txt"]
     cfg["files"]["enabled"] = False
     assert build_pack(cfg).names == []

@@ -1,6 +1,7 @@
-"""Точка входа: smart-overlay [--settings] [--demo] [--list-devices]
+"""Точка входа: smart-overlay [--settings] [--background] [--demo] [--list-devices]
 
-Повторный запуск, когда программа уже работает, просто открывает окно настроек.
+Повторный запуск, когда программа уже работает, просто открывает окно настроек
+(с --background — ничего не делает: так программу запускает Планировщик Windows к уроку).
 """
 
 import argparse
@@ -16,15 +17,24 @@ from logging.handlers import RotatingFileHandler
 from .config import APP_DIR, INSTANCE_PATH, LOG_PATH
 
 
-def signal_running_instance() -> bool:
+def running_instance() -> dict | None:
+    try:
+        return json.loads(INSTANCE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def signal_running_instance(open_settings: bool = True) -> bool:
     """Если программа уже запущена, просит её открыть настройки и возвращает True.
 
     Вызывается до импорта тяжёлых библиотек, чтобы повторный запуск срабатывал мгновенно.
     """
+    info = running_instance()
+    if info is None:
+        return False
     try:
-        info = json.loads(INSTANCE_PATH.read_text(encoding="utf-8"))
         request = urllib.request.Request(
-            f"http://127.0.0.1:{info['port']}/api/open-settings",
+            f"http://127.0.0.1:{info['port']}/api/" + ("open-settings" if open_settings else "ping"),
             data=b"{}",
             method="POST",
             headers={"X-Token": info["token"], "Content-Type": "application/json"},
@@ -56,6 +66,8 @@ def _setup_logging() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="smart-overlay", description=__doc__)
     parser.add_argument("--settings", action="store_true", help="сразу открыть окно настроек")
+    parser.add_argument("--background", action="store_true",
+                        help="тихий запуск к уроку: если программа уже работает — ничего не делать")
     parser.add_argument("--demo", action="store_true", help="показать оверлей с примером ответа, без звука и модели ИИ")
     parser.add_argument("--list-devices", action="store_true", help="список устройств вывода звука и выйти")
     args = parser.parse_args()
@@ -68,8 +80,8 @@ def main() -> None:
             print(device["name"])
         return
 
-    if not args.demo and signal_running_instance():
-        logging.info("Smart Overlay уже запущен — открываю настройки")
+    if not args.demo and signal_running_instance(open_settings=not args.background):
+        logging.info("Smart Overlay уже запущен" + ("" if args.background else " — открываю настройки"))
         return
 
     from PySide6.QtCore import QTimer
@@ -88,7 +100,7 @@ def main() -> None:
     app.setApplicationName("Smart Overlay")
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     app.setQuitOnLastWindowClosed(False)
-    controller = Controller(app, open_settings=args.settings, demo=args.demo)  # noqa: F841 — живёт до выхода
+    controller = Controller(app, open_settings=args.settings, demo=args.demo, background=args.background)  # noqa: F841 — живёт до выхода
 
     # Qt не отдаёт управление Python, пока ждёт событий, — таймер даёт шанс обработать Ctrl+C в консоли.
     signal.signal(signal.SIGINT, lambda *_: app.quit())

@@ -27,15 +27,25 @@ if (-not (Test-Path $python)) {
     if (-not (Test-Path $python)) { throw 'Не удалось создать .venv. Установите Python 3.11+ с python.org' }
 }
 
-Write-Host 'Устанавливаю зависимости (в первый раз около 2 ГБ)...'
+Write-Host 'Устанавливаю зависимости (в первый раз около 700 МБ)...'
 & $python -m pip install --upgrade pip --quiet
 & $python -m pip install --editable $root
 if ($LASTEXITCODE) { throw 'pip install завершился с ошибкой' }
 
-# Новые окна ответов (проба) — на Electron. Нужен Node.js; без него остаются обычные окна.
+# cuBLAS нужна только видеокартам NVIDIA. Ставится до первого запуска: программа сразу подберёт модель под видеокарту.
+$cuda = & $python -c "from smart_overlay.updater import has_nvidia; print(has_nvidia())"
+if ($cuda -eq 'True') {
+    Write-Host 'Нашлась видеокарта NVIDIA — ставлю библиотеку cuBLAS (915 МБ)...'
+    & $python -m pip install --editable "$root[nvidia]"
+    if ($LASTEXITCODE) { throw 'Не удалось поставить cuBLAS' }
+} else {
+    Write-Host 'Видеокарты NVIDIA с CUDA нет — cuBLAS не нужна, речь распознает процессор.'
+}
+
+# Все окна программы — на Electron. Ставится через npm, поэтому нужен Node.js.
 $electronDir = Join-Path $root 'electron'
 if (Get-Command npm -ErrorAction SilentlyContinue) {
-    Write-Host 'Устанавливаю Electron для новых окон ответов (около 150 МБ)...'
+    Write-Host 'Устанавливаю Electron для окон программы (около 150 МБ)...'
     Push-Location $electronDir
     try {
         npm install --no-fund --no-audit
@@ -43,7 +53,8 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
         if (-not (Test-Path 'node_modules\electron\dist\electron.exe')) { node 'node_modules\electron\install.js' }
     } finally { Pop-Location }
 } else {
-    Write-Host 'Node.js не найден — новые окна ответов (Electron) не установлены, работают обычные.'
+    Write-Host 'Node.js не найден — без него окна программы (Electron) не установить.' -ForegroundColor Red
+    Write-Host 'Установите Node.js (https://nodejs.org, версия LTS) и запустите install.bat ещё раз.' -ForegroundColor Red
 }
 
 $targets = @($startMenuLink)

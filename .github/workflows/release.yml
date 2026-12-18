@@ -1,0 +1,94 @@
+# Релиз: только после обновления main, только если тесты прошли и версия в pyproject.toml выросла.
+# Описание — docs/auto-update.md.
+name: Релиз
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/tests.yml
+
+  plan:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - id: plan
+        run: python -X utf8 release/build.py plan
+
+  # Здесь выполняется чужой код (pip, npm, сама программа), поэтому прав на запись у этого задания нет
+  build:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Сборка
+        run: python -X utf8 release/build.py build --out dist --fetch-reused
+      - name: Проверочный запуск собранной программы
+        run: python -X utf8 release/smoke.py dist/files --integration
+      - name: Оставить только новые файлы
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory upload | Out-Null
+          Get-Content dist/upload.txt | ForEach-Object { Move-Item "dist/files/$_" upload/ }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: upload
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # Единственное задание с правом записи. Код репозитория и библиотек в нём не выполняется
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: upload
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+          SHA: ${{ github.sha }}
+        # Сначала черновик: пока загружены не все файлы, программа у людей нового релиза не видит
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" upload/* --draft --target "$SHA" --title "Smart Overlay ${TAG#v}" --generate-notes
+          gh release edit "$TAG" --draft=false --latest

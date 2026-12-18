@@ -5,7 +5,7 @@
   просто строки. Номер из файла сохраняется, а если его нет — вопросы нумеруются по порядку;
 - lookup(bank, text) — какой вопрос банка имеется в виду: по номеру («вопрос 3», «третий вопрос», «питання номер
   три», «question 3») или по тексту самого вопроса. Чистая функция: ей пользуются и конвейер (речь), и ручной чат;
-- хранение: банк каждого пресета лежит в LOCAL_DIR/answer_banks/<хеш названия>.json.
+- хранение: банк каждого пресета лежит в LOCAL_DIR/answer_banks/<хеш id пресета>.json.
 
 Ошибиться и показать ответ на другой вопрос хуже, чем спросить модель, поэтому поиск по тексту осторожный: сходство
 должно быть высоким, а второй по сходству вопрос — заметно дальше первого.
@@ -49,7 +49,7 @@ class BankItem:
 
 @dataclass
 class AnswerBank:
-    preset: str
+    preset: str  # id пресета
     items: list[BankItem] = field(default_factory=list)
     source: str = ""  # имя файла, из которого взяли вопросы
 
@@ -468,21 +468,21 @@ _lock = threading.Lock()
 _cache: dict[Path, tuple[int, AnswerBank]] = {}
 
 
-def bank_path(preset_name: str) -> Path:
-    digest = hashlib.sha256(preset_name.strip().casefold().encode("utf-8")).hexdigest()[:24]
+def bank_path(preset_id: str) -> Path:
+    digest = hashlib.sha256(preset_id.strip().casefold().encode("utf-8")).hexdigest()[:24]
     return BANK_DIR / f"{digest}.json"
 
 
-def load_bank(preset_name: str) -> AnswerBank:
+def load_bank(preset_id: str) -> AnswerBank:
     """Банк пресета; пустой, если его ещё нет или файл испорчен."""
-    path = bank_path(preset_name)
+    path = bank_path(preset_id)
     try:
         return AnswerBank.from_json(json.loads(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError):
         log.exception("Не удалось прочитать банк ответов %s", path)
-    return AnswerBank(preset_name)
+    return AnswerBank(preset_id)
 
 
 def save_bank(bank: AnswerBank) -> None:
@@ -493,20 +493,24 @@ def save_bank(bank: AnswerBank) -> None:
     tmp.replace(path)
 
 
-def delete_bank(preset_name: str) -> None:
-    bank_path(preset_name).unlink(missing_ok=True)
+def delete_bank(preset_id: str) -> None:
+    bank_path(preset_id).unlink(missing_ok=True)
 
 
-def rename_bank(old_name: str, new_name: str) -> None:
-    """Пресет переименовали — банк переезжает вместе с ним (если у нового названия своего банка нет)."""
-    old, new = bank_path(old_name), bank_path(new_name)
-    if old == new or not old.exists() or new.exists():
-        return
-    bank = load_bank(old_name)
-    bank.preset = new_name
-    save_bank(bank)
-    old.unlink(missing_ok=True)
-    log.info("Банк ответов переехал: «%s» → «%s»", old_name, new_name)
+def migrate_banks(presets: list[dict]) -> None:
+    """Раньше банк хранился по названию пресета — переносит такие банки на id (при запуске программы)."""
+    for preset in presets:
+        old, new = bank_path(preset["name"]), bank_path(preset["id"])
+        if not old.exists() or new.exists():
+            continue
+        try:
+            data = json.loads(old.read_text(encoding="utf-8"))
+            save_bank(AnswerBank.from_json({**data, "preset": preset["id"]}))
+            old.unlink()
+        except (OSError, ValueError, TypeError):  # старый файл остаётся на месте — попробуем в следующий раз
+            log.exception("Не удалось перенести банк ответов пресета «%s»", preset["name"])
+        else:
+            log.info("Банк ответов пресета «%s» теперь хранится по его id", preset["name"])
 
 
 def active_bank(cfg: dict) -> AnswerBank | None:
@@ -517,7 +521,7 @@ def active_bank(cfg: dict) -> AnswerBank | None:
     preset = active_preset(cfg)
     if preset is None:
         return None
-    path = bank_path(preset["name"])
+    path = bank_path(preset["id"])
     try:
         mtime = path.stat().st_mtime_ns
     except OSError:
@@ -525,7 +529,7 @@ def active_bank(cfg: dict) -> AnswerBank | None:
     with _lock:
         cached = _cache.get(path)
         if cached is None or cached[0] != mtime:
-            cached = _cache[path] = (mtime, load_bank(preset["name"]))
+            cached = _cache[path] = (mtime, load_bank(preset["id"]))
     bank = cached[1]
     return bank if bank.ready else None
 

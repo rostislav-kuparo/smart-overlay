@@ -275,6 +275,14 @@
   .notice:hover { background: rgba(252, 211, 77, .12); }
 
   /* горячие клавиши: широкие плитки в строку */
+  .tg .tile.full { gap: 12px; }
+  .tg-note { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+  .tg-field { display: flex; flex-direction: column; gap: 5px; max-width: 420px; color: var(--muted); font-size: 12.5px; }
+  .tg-list { display: flex; flex-direction: column; }
+  .tg-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .tg-row:first-child { padding-top: 0; border-top: none; }
+  .tg-row .spacer { flex: 1; }
+  .tg-row b, .tg-row .result { overflow-wrap: anywhere; }
   .grid.keys { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
   .tile.row { flex-direction: row; align-items: center; gap: 12px; min-height: 0; padding: 11px 12px; }
   .row-main { flex: 1; min-width: 0; }
@@ -296,6 +304,19 @@
   .preset-head input { flex: 1; font-size: 14px; font-weight: 600; }
   .preset > .error { margin: -4px 0 8px 46px; }
   .preset textarea { min-height: 96px; font: inherit; font-size: 13px; }
+  /* ---------- расписание уроков ---------- */
+  .lessons { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+  .lesson { display: grid; grid-template-columns: 1fr auto; gap: 8px 10px; padding: 12px; border: 1px solid var(--border);
+            border-radius: 12px; background: var(--bg); }
+  .lesson input[type=text] { width: 100%; }
+  .lesson .lesson-name { font-weight: 600; }
+  .lesson .lesson-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .lesson .days { display: flex; gap: 4px; }
+  .lesson .days button { min-width: 38px; height: 30px; padding: 0 6px; font-size: 12px; }
+  .lesson .days button.on { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
+  .lesson input[type=time] { width: 96px; }
+  .lesson select { min-width: 150px; }
+  .lesson .dash { color: var(--muted); }
   button.add { width: 100%; height: 44px; margin-top: 12px; border-style: dashed; background: transparent; color: var(--muted); }
   button.add:hover:not(:disabled) { color: var(--text); }
   .files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
@@ -389,7 +410,7 @@ const KEY_NAMES = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRi
 // Порядок плиток на панели «Управление»: runtime — состояние программы, остальное — поля настроек
 const CONTROL_ROWS = [["runtime", "listening"], ["files", "enabled"], ["detector", "auto_answer"], ["screenshot", "enabled"],
   ["glass", "enabled"], ["detector", "use_llm_check"], ["runtime", "overlay_visible"], ["overlay", "click_through"],
-  ["overlay", "show_transcript"], ["runtime", "move_mode"]];
+  ["runtime", "move_mode"]];
 const RUNTIME_TEXT = { listening: ["listening", "listening_help"], overlay_visible: ["overlay_visible", ""],
   move_mode: ["move_window", "move_help"] };
 
@@ -499,15 +520,18 @@ const ICONS = {
 const SECTION_ICONS = { control: "sliders-horizontal", presets: "bookmark", files: "library", language: "languages",
   ai: "bot", gemini: "sparkles", claude: "asterisk", audio: "volume-2", whisper: "audio-lines",
   detector: "message-circle-question", screenshot: "camera", glass: "pen-line", overlay: "panel-top",
-  answers: "app-window", history: "history", hotkeys: "keyboard", prompts: "scroll-text" };
+  answers: "app-window", history: "history", hotkeys: "keyboard", prompts: "scroll-text", lecture: "book-open",
+  schedule: "calendar-clock", telegram: "send", updates: "refresh-cw" };
 // Категории: на странице видны разделы только одной категории, у каждой — своя прокрутка
 const CATEGORIES = [
   ["main", "layout-dashboard", ["control", "presets", "files"]],
   ["models", "brain", ["ai", "gemini", "claude", "prompts"]],
   ["listening", "ear", ["audio", "whisper", "detector"]],
   ["screen", "monitor", ["screenshot", "glass"]],
+  ["lecture", "book-open", ["lecture", "schedule"]],
+  ["telegram", "send", ["telegram"]],
   ["windows", "app-window", ["overlay", "answers"]],
-  ["app", "settings", ["language", "history", "hotkeys"]],
+  ["app", "settings", ["language", "history", "hotkeys", "updates"]],
 ];
 const categoryOf = (key) => (CATEGORIES.find(([, , keys]) => keys.includes(key)) || CATEGORIES[CATEGORIES.length - 1])[0];
 let category = (() => {
@@ -537,17 +561,23 @@ const FIELD_ICONS = {
   "screenshot.jpeg_quality": "image",
   "glass.enabled": "pen-line", "glass.monitor": "monitor", "glass.max_side": "scan", "glass.claude_effort": "lightbulb",
   "glass.esc_clears": "eraser",
-  "overlay.position": "layout-dashboard", "overlay.width": "move-horizontal", "overlay.height": "move-vertical",
+  "overlay.position": "layout-dashboard",
   "overlay.margin": "square-dashed", "overlay.font_size": "type", "overlay.opacity": "blend",
-  "overlay.click_through": "mouse-pointer-click", "overlay.show_transcript": "captions",
+  "overlay.click_through": "mouse-pointer-click",
   "overlay.exclude_from_capture": "camera-off",
-  "answers.engine": "app-window", "answers.position": "picture-in-picture-2", "answers.width": "move-horizontal",
+  "answers.position": "picture-in-picture-2", "answers.width": "move-horizontal",
   "answers.height": "move-vertical", "answers.max_height_ratio": "fold-vertical",
   "history.enabled": "history", "history.save_screenshots": "image", "history.keep_days": "calendar-clock",
   "hotkeys.toggle": "eye", "hotkeys.ask": "message-circle-question", "hotkeys.clear": "square-x", "hotkeys.pause": "pause",
   "hotkeys.move": "move", "hotkeys.next_preset": "skip-forward", "hotkeys.switch_provider": "arrow-left-right",
   "hotkeys.scroll_up": "chevrons-up", "hotkeys.scroll_down": "chevrons-down", "hotkeys.glass": "pen-line",
-  "hotkeys.glass_rescan": "refresh-cw", "hotkeys.settings": "settings", "hotkeys.quit": "power",
+  "hotkeys.glass_rescan": "refresh-cw", "hotkeys.lecture": "book-open", "hotkeys.lecture_mark": "bookmark", "hotkeys.settings": "settings", "hotkeys.quit": "power",
+  "lecture.source": "monitor", "lecture.interval_s": "timer", "lecture.sensitivity": "scan",
+  "lecture.keyphrases": "message-square-text", "lecture.answer_questions": "message-square-reply",
+  "schedule.enabled": "calendar-clock", "schedule.join_before_min": "timer", "schedule.record": "book-open",
+  "schedule.leave": "power", "schedule.leave_after_min": "hourglass", "schedule.autostart": "zap",
+  "schedule.lessons": "list-checks",
+  "lecture.ai_summary": "sparkles", "lecture.auto_start": "zap", "lecture.attach_to_preset": "bookmark", "lecture.open_when_done": "file-text", "lecture.folder": "files",
   "prompts.answer": "message-square-text", "prompts.check": "list-checks",
 };
 // Варианты выбора, которым полагается свой значок (крупные плитки-варианты)
@@ -559,7 +589,6 @@ const OPTION_ICONS = {
   "whisper.device": { cuda: "gpu", cpu: "cpu" },
   "overlay.position": { "top-right": "arrow-up-right", "top-left": "arrow-up-left", "bottom-right": "arrow-down-right",
     "bottom-left": "arrow-down-left", custom: "move" },
-  "answers.engine": { qt: "app-window", electron: "atom" },
   "answers.position": { below: "panel-top", custom: "move" },
 };
 const MAX_CHOICES = 5;  // больше вариантов — выпадающий список
@@ -607,12 +636,54 @@ const sectionOf = (key) => schema.find((s) => s.key === key);
 const fieldOf = (section, key) => sectionOf(section).fields.find((f) => f.key === key);
 const withFrame = (url) => (frame ? `${url}&frame=${encodeURIComponent(frame)}` : url);
 
+// Пресеты сравниваются по id: на сервер уходят только изменённые пресеты и поля, а удалённые — отдельным списком.
+// Так сохранение не затирает то, что программа добавила тем временем (например, конспект в файлы пресета).
+function presetChanges(base, edited) {
+  const before = new Map(base.map((p) => [p.id, p]));
+  const items = [];
+  for (const preset of edited) {
+    const old = before.get(preset.id);
+    before.delete(preset.id);
+    const change = { id: preset.id };
+    if (!old || preset.name !== old.name) change.name = preset.name;
+    if (!old || preset.context !== old.context) change.context = preset.context;
+    const had = new Set((old?.files || []).map((f) => f.id)), has = new Set((preset.files || []).map((f) => f.id));
+    const added = (preset.files || []).filter((f) => !had.has(f.id)), removed = [...had].filter((id) => !has.has(id));
+    if (added.length) change.files = added;
+    if (removed.length) change.files_remove = removed;
+    if (!old || Object.keys(change).length > 1) items.push(change);
+  }
+  const removed = [...before.keys()];
+  return items.length || removed.length ? { ...(items.length && { items }), ...(removed.length && { removed }) } : null;
+}
+
+// Несохранённые правки поверх свежих пресетов с сервера
+function applyPresetChanges(fresh, changes) {
+  const result = clone(fresh).filter((p) => !(changes?.removed || []).includes(p.id));
+  for (const { id, files = [], files_remove = [], ...fields } of changes?.items || []) {
+    let preset = result.find((p) => p.id === id);
+    if (!preset) {
+      if (!("name" in fields && "context" in fields)) continue;  // пресет тем временем удалили
+      result.push(preset = { id, files: [] });
+    }
+    Object.assign(preset, fields);
+    const kept = (preset.files || []).filter((f) => !files_remove.includes(f.id));
+    preset.files = [...kept, ...clone(files).filter((f) => !kept.some((k) => k.id === f.id))];
+  }
+  return result;
+}
+
 // Только изменённые поля: так сохранение не затирает то, что поменяли в трее или мышью
 function diff() {
   const changes = {};
   for (const section of schema) {
     for (const field of section.fields) {
       const value = values[section.key][field.key];
+      if (field.type === "preset_list") {
+        const presets = presetChanges(saved[section.key][field.key], value);
+        if (presets) Object.assign(changes[section.key] ||= {}, presets);
+        continue;
+      }
       const changed = field.type === "secret" ? Boolean(value) : !same(value, saved[section.key][field.key]);
       if (changed) (changes[section.key] ||= {})[field.key] = value;
     }
@@ -700,7 +771,8 @@ function render() {
   const footer = el("footer", {},
     M.config_file, " ", el("code", {}, meta.config_path), el("br"), M.log_file, " ", el("code", {}, meta.log_path));
   document.getElementById("main").replaceChildren(
-    renderControls(), renderPresets(), ...sections.map(renderSection).filter(Boolean), footer);
+    renderControls(), renderPresets(),
+    ...sections.map((s) => (s.key === "telegram" ? renderTelegram(s) : renderSection(s))).filter(Boolean), footer);
   applyCategory();
   updateDirty();
   observeSections();
@@ -980,6 +1052,46 @@ function textareaTile(o, field, get, set) {
   return tile(o, "textarea full", el("div", { class: "tile-body" }, area, el("div", {}, reset)));
 }
 
+// Уроки по расписанию: название, дни недели, время, ссылка Teams, пресет
+function lessonsTile(o, get, set) {
+  const list = el("div", { class: "lessons" });
+  const dayNames = M.lesson_days.split(",");
+  const change = () => set(clone(items));
+  const items = clone(get() || []);
+  const card = (lesson, index) => {
+    const days = el("div", { class: "days" }, ...dayNames.map((name, day) => el("button", {
+      type: "button", class: lesson.days.includes(day) ? "on" : "",
+      onclick: (e) => {
+        lesson.days = lesson.days.includes(day) ? lesson.days.filter((d) => d !== day) : [...lesson.days, day].sort();
+        e.currentTarget.classList.toggle("on", lesson.days.includes(day));
+        change();
+      } }, name)));
+    const time = (key) => el("input", { type: "time", value: lesson[key], required: true,
+      oninput: (e) => { lesson[key] = e.target.value; change(); } });
+    const presetOptions = [["", M.lesson_no_preset], ...values.presets.items.filter((p) => p.name).map((p) => [p.id, p.name])];
+    if (lesson.preset && !presetOptions.some(([v]) => v === lesson.preset)) presetOptions.push([lesson.preset, M.lesson_preset_gone]);
+    const preset = el("select", { title: M.lesson_preset, onchange: (e) => { lesson.preset = e.target.value; change(); } },
+      ...presetOptions.map(([value, label]) => el("option", { value, selected: value === lesson.preset }, label)));
+    return el("div", { class: "lesson" },
+      el("input", { type: "text", class: "lesson-name", value: lesson.name, placeholder: M.lesson_name_ph, maxLength: 80,
+        spellcheck: false, oninput: (e) => { lesson.name = e.target.value; change(); } }),
+      el("button", { type: "button", title: M.lesson_delete, "aria-label": M.lesson_delete,
+        onclick: () => { items.splice(index, 1); draw(); change(); } }, icon("trash-2")),
+      el("div", { class: "lesson-row" }, days, time("start"), el("span", { class: "dash" }, "—"), time("end"), preset),
+      el("div", { class: "lesson-row" }, el("input", { type: "text", value: lesson.link, placeholder: M.lesson_link_ph,
+        spellcheck: false, oninput: (e) => { lesson.link = e.target.value.trim(); change(); } })));
+  };
+  const draw = () => list.replaceChildren(...(items.length ? items.map(card) : [el("p", { class: "empty" }, M.lesson_empty)]));
+  draw();
+  const add = el("button", { type: "button", class: "add", onclick: () => {
+    items.push({ name: "", days: [0], start: "09:00", end: "10:30", link: "", preset: "" });
+    draw();
+    change();
+    list.lastChild.querySelector("input").focus();
+  } }, icon("plus"), M.lesson_add);
+  return tile(o, "full", el("div", { class: "tile-body", id: o.id }, list, add));
+}
+
 function hotkeyTile(o, get, set) {
   const node = el("div", { class: "tile row" }, iconBox(o.icon),
     el("div", { class: "row-main" }, el("label", { class: "tile-label", htmlFor: o.id }, o.label), o.error),
@@ -998,7 +1110,7 @@ function renderControls() {
     wide: true, onpick: (value, undo) => instant("ai", "provider", value, undo) });
 
   const presetField = fieldOf("presets", "active");
-  const presetOptions = [["", M.preset_none], ...saved.presets.items.map((p) => [p.name, p.name])];
+  const presetOptions = [["", M.preset_none], ...saved.presets.items.map((p) => [p.id, p.name])];
   const preset = { id: "control-preset", icon: FIELD_ICONS["presets.active"], label: presetField.label,
     options: presetOptions, value: saved.presets.active, split: false };
   const presetTile = isChoice(presetOptions)
@@ -1055,21 +1167,26 @@ async function control(name, value, input) {
 function renderPresets() {
   const section = sectionOf("presets");
   const list = el("div", { class: "preset-list" });
-  const card = (preset, index) => {
-    const id = `presets.items.${index}.name`;
-    const active = preset.name !== "" && preset.name === saved.presets.active;
+  const card = (preset) => {
+    const id = `presets.items.${preset.id}.name`;
+    const active = preset.id === saved.presets.active;
     return el("div", { class: "preset" + (active ? " active" : "") },
       el("div", { class: "preset-head" },
         iconBox("bookmark"),
         el("input", { type: "text", id, value: preset.name, placeholder: M.preset_name_ph, maxLength: 60, spellcheck: false,
           oninput: (e) => { preset.name = e.target.value; updateDirty(); } }),
         active ? el("span", { class: "badge accent" }, M.preset_active) : null,
-        el("button", { type: "button", onclick: () => { values.presets.items.splice(index, 1); draw(); updateDirty(); } },
+        preset.archived ? el("span", { class: "badge" }, M.tg_archived) : null,
+        el("button", { type: "button", onclick: () => {
+          values.presets.items = values.presets.items.filter((p) => p.id !== preset.id);
+          draw();
+          updateDirty();
+        } },
           icon("trash-2"), M.preset_delete)),
       el("div", { class: "error", id: "error-" + id }),
       el("textarea", { rows: 5, value: preset.context, placeholder: M.preset_context_ph,
         oninput: (e) => { preset.context = e.target.value; updateDirty(); } }),
-      renderFiles(preset, index, draw), renderBank(preset));
+      renderFiles(preset, draw), renderBank(preset));
   };
   const draw = () => {
     const items = values.presets.items;
@@ -1078,10 +1195,11 @@ function renderPresets() {
   };
   draw();
   const add = el("button", { type: "button", class: "add", onclick: () => {
-    values.presets.items.push({ name: "", context: "", files: [] });
+    const id = crypto.randomUUID();
+    values.presets.items.push({ id, name: "", context: "", files: [] });
     draw();
     updateDirty();
-    document.getElementById(`presets.items.${values.presets.items.length - 1}.name`).focus();
+    document.getElementById(`presets.items.${id}.name`).focus();
   } }, icon("plus"), M.preset_add);
   return el("section", { id: "presets" }, sectionHead("presets", section.title, section.description), list, add);
 }
@@ -1094,9 +1212,9 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
-function renderFiles(preset, index, draw) {
+function renderFiles(preset, draw) {
   preset.files ||= [];
-  const savedPreset = saved.presets.items.find((p) => p.name === preset.name);
+  const savedPreset = saved.presets.items.find((p) => p.id === preset.id);
   const unsaved = !same(preset.files, savedPreset ? savedPreset.files || [] : []);
   const picker = el("input", { type: "file", multiple: true, hidden: true,
     accept: ".pdf,.docx,.txt,.md,.csv,.json,.py,.js,.ts,.html,.xml,.yaml,.yml,.sql,.png,.jpg,.jpeg,.webp,.gif",
@@ -1148,11 +1266,11 @@ async function uploadFiles(preset, files, draw) {
 
 // ---------- банк ответов пресета: хранится отдельно от настроек, изменения применяются сразу ----------
 
-const banks = {};  // название пресета → { bank, job } — последний ответ сервера
+const banks = {};  // id пресета → { bank, job } — последний ответ сервера
 const openBanks = new Set();
 let bankTimer = null;
 
-const bankHolders = (name) => [...document.querySelectorAll("details.bank")].filter((d) => d.dataset.preset === name);
+const bankHolders = (id) => [...document.querySelectorAll("details.bank")].filter((d) => d.dataset.preset === id);
 const readBase64 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
@@ -1161,47 +1279,47 @@ const readBase64 = (file) => new Promise((resolve, reject) => {
 });
 
 function renderBank(preset) {
-  const name = preset.name;
-  const holder = el("details", { class: "bank", open: openBanks.has(name) },
+  const { id } = preset;
+  const holder = el("details", { class: "bank", open: openBanks.has(id) },
     el("summary", {}, icon("book-open"), el("span", {}, M.bank_title, el("small", { class: "bank-count" })),
       icon("chevron-down", "chev")),
     el("div", { class: "bank-body" }));
-  holder.dataset.preset = name;
-  if (!name || !saved.presets.items.some((p) => p.name === name)) {
+  holder.dataset.preset = id;
+  if (!saved.presets.items.some((p) => p.id === id)) {
     holder.querySelector(".bank-body").append(el("p", { class: "files-hint" }, M.bank_unsaved));
     return holder;
   }
-  holder.addEventListener("toggle", () => { holder.open ? openBanks.add(name) : openBanks.delete(name); });
-  if (banks[name]) fillBank(holder, banks[name]);
-  else loadBank(name);
+  holder.addEventListener("toggle", () => { holder.open ? openBanks.add(id) : openBanks.delete(id); });
+  if (banks[id]) fillBank(holder, banks[id]);
+  else loadBank(id);
   return holder;
 }
 
-async function loadBank(name) {
-  const reply = await api("/api/bank?preset=" + encodeURIComponent(name)).catch(() => null);
-  if (reply && reply.ok) showBank(name, reply);
+async function loadBank(id) {
+  const reply = await api("/api/bank?preset=" + encodeURIComponent(id)).catch(() => null);
+  if (reply && reply.ok) showBank(id, reply);
 }
 
-function showBank(name, reply) {
-  banks[name] = reply;
-  bankHolders(name).forEach((holder) => fillBank(holder, reply));
+function showBank(id, reply) {
+  banks[id] = reply;
+  bankHolders(id).forEach((holder) => fillBank(holder, reply));
   clearTimeout(bankTimer);
   const running = Object.keys(banks).filter((n) => banks[n].job && banks[n].job.running);
   if (running.length) bankTimer = setTimeout(() => running.forEach(loadBank), 1200);
 }
 
-async function bankAction(name, path, extra = {}) {
-  const reply = await api("/api/bank/" + path, { preset: name, ...extra }).catch(() => ({ ok: false }));
+async function bankAction(id, path, extra = {}) {
+  const reply = await api("/api/bank/" + path, { ...extra, preset: id }).catch(() => ({ ok: false }));
   if (!reply.ok) { toast(reply.message || M.apply_failed); return null; }
-  showBank(name, reply);
+  showBank(id, reply);
   return reply;
 }
 
-async function uploadQuestions(name, file) {
+async function uploadQuestions(id, file) {
   if (!file) return;
   toast(M.uploading.replace("{name}", file.name));
   const data = await readBase64(file).catch(() => null);
-  const reply = data === null ? null : await bankAction(name, "questions", { name: file.name, data });
+  const reply = data === null ? null : await bankAction(id, "questions", { name: file.name, data });
   if (reply) toast(M.bank_loaded.replace("{n}", reply.bank.items.length));
 }
 
@@ -1215,23 +1333,23 @@ function bankJobText(job) {
 }
 
 function fillBank(holder, { bank, job }) {
-  const name = holder.dataset.preset;
+  const id = holder.dataset.preset;
   const items = bank.items;
   const running = Boolean(job && job.running);
   const ready = items.filter((item) => item.answer.trim()).length;
   holder.querySelector(".bank-count").textContent =
     items.length ? " · " + M.bank_count.replace("{ready}", ready).replace("{total}", items.length) : "";
   const picker = el("input", { type: "file", hidden: true, accept: ".txt,.md,.docx,.json,.csv",
-    onchange: () => { uploadQuestions(name, picker.files[0]); picker.value = ""; } });
+    onchange: () => { uploadQuestions(id, picker.files[0]); picker.value = ""; } });
   let generate = null;
   if (running) {
-    generate = el("button", { type: "button", onclick: () => bankAction(name, "cancel") }, icon("pause"), M.bank_cancel);
+    generate = el("button", { type: "button", onclick: () => bankAction(id, "cancel") }, icon("pause"), M.bank_cancel);
   } else if (ready < items.length) {
-    generate = el("button", { type: "button", class: "primary", onclick: () => bankAction(name, "generate") },
+    generate = el("button", { type: "button", class: "primary", onclick: () => bankAction(id, "generate") },
       icon("sparkles"), M.bank_generate);
   } else if (items.length) {
     generate = el("button", { type: "button", onclick: () => confirm(M.bank_regenerate_confirm)
-      && bankAction(name, "generate", { numbers: items.map((item) => item.number) }) }, icon("refresh-cw"),
+      && bankAction(id, "generate", { numbers: items.map((item) => item.number) }) }, icon("refresh-cw"),
     M.bank_regenerate_all);
   }
   const body = holder.querySelector(".bank-body");
@@ -1245,7 +1363,7 @@ function fillBank(holder, { bank, job }) {
         el("button", { type: "button", disabled: running, onclick: () => picker.click() },
           icon("upload"), items.length ? M.bank_replace : M.bank_upload), picker, generate,
         items.length && !running ? el("button", { type: "button", class: "link danger",
-          onclick: () => confirm(M.bank_clear_confirm) && bankAction(name, "clear") }, M.bank_clear) : null,
+          onclick: () => confirm(M.bank_clear_confirm) && bankAction(id, "clear") }, M.bank_clear) : null,
         helpButton(M.bank_hint)),
       bank.source ? el("div", { class: "files-hint" }, M.bank_source.replace("{name}", bank.source)) : null,
       el("div", { class: "files-hint bank-progress" }));
@@ -1260,7 +1378,7 @@ function fillBank(holder, { bank, job }) {
   const rows = new Map([...list.children].map((row) => [row.dataset.key, row]));
   const ordered = items.map((item) => {
     const key = item.number + "\n" + item.question;
-    const row = rows.get(key) || bankRow(name, item);
+    const row = rows.get(key) || bankRow(id, item);
     row.dataset.key = key;
     row.update(item, job, running);
     return row;
@@ -1269,20 +1387,20 @@ function fillBank(holder, { bank, job }) {
   if (body.firstChild !== head || head.nextSibling !== list) body.replaceChildren(head, list);
 }
 
-function bankRow(name, item) {
+function bankRow(id, item) {
   const answer = el("textarea", { rows: 4, placeholder: M.bank_answer_ph,
     oninput: () => { answer.dataset.dirty = "1"; },
     onchange: async () => {
-      if (await bankAction(name, "answer", { number: item.number, answer: answer.value })) {
+      if (await bankAction(id, "answer", { number: item.number, answer: answer.value })) {
         delete answer.dataset.dirty;
         toast(M.bank_saved);
       }
     } });
   const status = el("span");
   const regenerate = el("button", { type: "button", class: "link",
-    onclick: () => bankAction(name, "generate", { numbers: [item.number] }) }, icon("refresh-cw"), M.bank_regenerate);
+    onclick: () => bankAction(id, "generate", { numbers: [item.number] }) }, icon("refresh-cw"), M.bank_regenerate);
   const remove = el("button", { type: "button", class: "link danger", title: M.bank_remove, "aria-label": M.bank_remove,
-    onclick: () => bankAction(name, "delete", { number: item.number }) }, icon("x"));
+    onclick: () => bankAction(id, "delete", { number: item.number }) }, icon("x"));
   const row = el("div", { class: "bank-item" },
     el("div", { class: "bank-q" }, el("b", {}, item.number + ". "), item.question), answer,
     el("div", { class: "bank-meta" }, status, el("span", { class: "spacer" }), regenerate, remove));
@@ -1298,6 +1416,146 @@ function bankRow(name, item) {
   return row;
 }
 
+// ---------- группа в Telegram ----------
+// Не настройки формы: подключение, предметы и очередь живут на диске отдельно, каждое действие применяется сразу
+
+let tg = null, tgBusy = false;
+const tgInput = { server: null, code: "" };  // введённое переживает перерисовку
+
+function renderTelegram(section) {
+  const node = el("section", { id: "telegram" }, sectionHead("telegram", section.title, M.tg_desc),
+    el("div", { class: "grid tg" }));
+  drawTelegram(node);
+  if (!tg) loadTelegram();
+  return node;
+}
+
+async function loadTelegram() {
+  const reply = await api("/api/telegram").catch(() => null);
+  if (reply && reply.ok && !tgBusy) showTelegram(reply);
+}
+
+function showTelegram(reply) {
+  const { ok, message, ...state } = reply;
+  if (tg && same(tg, state)) return;
+  tg = state;
+  const node = document.getElementById("telegram");
+  if (node) drawTelegram(node);
+}
+
+async function tgAction(name, body = {}) {
+  if (tgBusy) return false;
+  tgBusy = true;
+  const node = document.getElementById("telegram");
+  node.querySelectorAll("button, input").forEach((item) => { item.disabled = true; });
+  const reply = await api("/api/telegram/" + name, body).catch(() => null);
+  tgBusy = false;
+  tg = null;  // перерисовать обязательно: кнопки выключены
+  if (reply && "linked" in reply) showTelegram(reply);
+  else await loadTelegram();
+  if (!reply || !reply.ok) toast((reply && reply.message) || M.apply_failed);
+  return Boolean(reply && reply.ok);
+}
+
+function tgTile(iconName, label, ...body) {
+  return el("div", { class: "tile full" },
+    el("div", { class: "tile-top" }, iconBox(iconName), el("span", { class: "tile-label" }, label)), ...body);
+}
+
+function drawTelegram(node) {
+  const grid = node.querySelector(".tg");
+  if (!tg) { grid.replaceChildren(el("p", { class: "empty" }, "…")); return; }
+  const typing = document.activeElement && document.activeElement.id;
+  const tiles = tg.linked
+    ? [tgLinked(), tg.problem === "unauthorized" ? tgPair() : null, tgSend(), tgSubjects()].filter(Boolean) : [tgPair()];
+  if (tg.queue.length) tiles.push(tgQueue());
+  grid.replaceChildren(...tiles);
+  if (typing && typing.startsWith("tg-") && document.getElementById(typing)) document.getElementById(typing).focus();
+}
+
+function tgPair() {
+  const connect = async () => {
+    if (await tgAction("pair", { server: server.value, code: code.value })) {
+      tgInput.code = "";
+      toast(M.tg_connected);
+    }
+  };
+  const onkeydown = (e) => { if (e.key === "Enter") connect(); };
+  const server = el("input", { type: "text", id: "tg-server", value: tgInput.server ?? tg.server, spellcheck: false,
+    placeholder: "https://bot.example.com", oninput: (e) => { tgInput.server = e.target.value; }, onkeydown });
+  const code = el("input", { type: "text", id: "tg-code", value: tgInput.code, spellcheck: false, autocomplete: "off",
+    placeholder: "XXXX-XXXX", oninput: (e) => { tgInput.code = e.target.value; }, onkeydown });
+  return tgTile("send", M.tg_pair,
+    el("p", { class: "tg-note" }, M.tg_pair_hint),
+    el("label", { class: "tg-field" }, el("span", {}, M.tg_server), server),
+    el("label", { class: "tg-field" }, el("span", {}, M.tg_code), code),
+    el("div", { class: "inline-row" }, el("button", { type: "button", class: "primary", onclick: connect }, M.tg_connect)));
+}
+
+function tgLinked() {
+  return tgTile(tg.problem ? "triangle-alert" : "circle-check", M.tg_group.replace("{group}", tg.group),
+    tg.problem ? el("div", { class: "result fail" }, tg.problem_text) : null,
+    el("p", { class: "tg-note" }, M.tg_linked.replace("{user}", tg.user).replace("{server}", tg.server)),
+    el("div", { class: "inline-row" },
+      tg.problem === "upgrade_required"
+        ? el("button", { type: "button", onclick: () => tgAction("sync") }, icon("refresh-cw"), M.tg_check) : null,
+      el("button", { type: "button", onclick: () => confirm(M.tg_unpair_confirm) && tgAction("unpair") }, M.tg_unpair)));
+}
+
+function tgSend() {
+  const input = el("input", { type: "checkbox", class: "sr", id: "tg-send", role: "switch", checked: tg.send,
+    onchange: (e) => {  // плитка большая, а согласие — нет: случайный щелчок по ней отправку не включит
+      if (e.target.checked && !confirm(M.tg_send_confirm.replace("{group}", tg.group))) e.target.checked = false;
+      else tgAction("send", { value: e.target.checked });
+    } });
+  return el("label", { class: "tile toggle full" }, input,
+    el("div", { class: "tile-top" }, iconBox("upload"), el("span", { class: "tile-label" }, M.tg_send)),
+    el("p", { class: "tg-note" }, M.tg_send_what),
+    el("p", { class: "tg-note" }, M.tg_send_not),
+    el("div", { class: "tile-foot" }, el("span", { class: "sw" }), el("span", { class: "state-on" }, M.on),
+      el("span", { class: "state-off" }, M.off)));
+}
+
+function tgSubjects() {
+  const offered = new Map(tg.suggestions.map((s) => [s.subject_id, s]));
+  const rows = tg.subjects.map((subject) => {
+    const offer = offered.get(subject.id);
+    const note = subject.archived ? M.tg_archived : subject.hidden ? M.tg_hidden
+      : subject.preset && subject.preset !== subject.name ? M.tg_preset.replace("{preset}", subject.preset) : "";
+    return el("div", { class: "tg-row" },
+      el("b", {}, subject.name), el("span", { class: "tg-note" }, offer ? M.tg_offer.replace("{preset}", offer.preset) : note),
+      offer ? el("div", { class: "inline-row" },
+        el("button", { type: "button", class: "primary",
+          onclick: () => tgAction("link", { subject_id: subject.id, preset_id: offer.preset_id }) }, M.tg_link_yes),
+        el("button", { type: "button", onclick: () => tgAction("link", { subject_id: subject.id }) }, M.tg_link_no)) : null);
+  });
+  return tgTile("bookmark", M.tg_subjects,
+    tg.sync_error ? el("div", { class: "result fail" }, tg.sync_error) : null,
+    el("div", { class: "tg-list" }, ...(rows.length ? rows : [el("p", { class: "tg-note" }, M.tg_no_subjects)])),
+    el("div", { class: "inline-row" },
+      el("button", { type: "button", onclick: () => tgAction("sync") }, icon("refresh-cw"), M.tg_sync)));
+}
+
+function tgQueue() {
+  const rows = tg.queue.map((item) => {
+    const open = ["recording", "queued", "sending", "watching"].includes(item.state);
+    const when = new Date(item.added * 1000).toLocaleString(meta.language, { dateStyle: "medium", timeStyle: "short" });
+    return el("div", { class: "tg-row" },
+      el("b", {}, item.title),
+      el("span", { class: "tg-note" }, [when, item.subject].filter(Boolean).join(" · ")),
+      el("div", { class: "inline-row" },
+        el("span", { class: "result " + (item.state === "published" ? "ok" : item.error || item.state === "failed" ? "fail" : "") },
+          [item.text, item.error].filter(Boolean).join(": ")),
+        el("span", { class: "spacer" }),
+        item.post_url ? el("a", { href: item.post_url, target: "_blank", rel: "noreferrer" }, M.tg_open) : null,
+        (item.error && item.error_code !== "other_group") || item.state === "failed" || item.state === "queued"
+          ? el("button", { type: "button", class: "link", onclick: () => tgAction("retry", { id: item.id }) }, M.tg_retry) : null,
+        item.state !== "published" ? el("button", { type: "button", class: "link danger",
+          onclick: () => (!open || confirm(M.tg_remove_confirm)) && tgAction("remove", { id: item.id }) }, M.tg_remove) : null));
+  });
+  return tgTile("list-checks", M.tg_queue, el("div", { class: "tg-list" }, ...rows));
+}
+
 // ---------- обычные разделы ----------
 
 const visibleFields = (section) => section.fields.filter((f) => !f.quick && f.type !== "hidden");
@@ -1310,6 +1568,9 @@ function renderSection(section) {
     sectionHead(section.key, section.title, section.description,
       inUse ? el("span", { class: "badge accent" }, M.in_use) : null,
       section.restart ? el("span", { class: "badge", title: M.restart_title }, icon("rotate-ccw"), M.restart_badge) : null),
+    section.key === "whisper" ? el("div", { class: "inline-row", style: "margin-bottom:12px" },
+      el("button", { type: "button", onclick: () => api("/api/setup/open", {}).catch(() => {}) }, icon("refresh-cw"), M.refit),
+      el("span", { class: "tg-note" }, M.refit_hint)) : null,
     el("div", { class: "grid" + (section.key === "hotkeys" ? " keys" : "") },
       fields.map((field) => renderField(section, field))));
 }
@@ -1350,6 +1611,7 @@ function renderField(section, field) {
     case "textarea": return textareaTile(o, field, get, set);
     case "secret": return secretTile(o, section.key, set);
     case "hotkey": return hotkeyTile(o, get, set);
+    case "lesson_list": return lessonsTile(o, get, set);
     default: return textTile(o, field, get, set);
   }
 }
@@ -1464,7 +1726,12 @@ async function refresh() {
       for (const field of section.fields) {
         const fresh = settings.values[section.key][field.key];
         const touched = section.key in edited && field.key in edited[section.key];
-        if (!touched && field.type !== "preset_list") values[section.key][field.key] = clone(fresh);
+        if (field.type === "preset_list") {
+          // Поля на странице держат ссылки на свои пресеты — обновляем их на месте
+          const shown = new Map(values.presets.items.map((p) => [p.id, p]));
+          values.presets.items = applyPresetChanges(fresh, edited.presets).map((p) =>
+            (shown.has(p.id) ? Object.assign(shown.get(p.id), p) : p));
+        } else if (!touched) values[section.key][field.key] = clone(fresh);
         saved[section.key][field.key] = fresh;
       }
     }
@@ -1476,7 +1743,9 @@ async function refresh() {
     return;
   }
   accept(settings);
-  for (const [section, fields] of Object.entries(edited)) Object.assign(values[section], fields);
+  const { presets, ...others } = edited;
+  for (const [section, fields] of Object.entries(others)) Object.assign(values[section], fields);
+  values.presets.items = applyPresetChanges(saved.presets.items, presets);
   render();
 }
 
@@ -1533,6 +1802,7 @@ async function pollStatus() {
     }
     failures = 0;
     if (schema.length && status.version !== version) await refresh();
+    if (schema.length && category === "telegram") await loadTelegram();
   } catch {
     dot.style.background = STATUS_COLORS.error;
     text.textContent = M.not_running || "…";

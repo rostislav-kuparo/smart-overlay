@@ -89,7 +89,7 @@ def cfg():
 
 def test_warm_up_check_and_answer_requests(server, cfg):
     notes = context_files.store_upload("конспект.txt", "GIL — глобальная блокировка".encode())
-    cfg["presets"] = {"active": "Пара", "items": [{"name": "Пара", "context": "курс Python", "files": [notes]}]}
+    cfg["presets"] = {"active": "Пара", "items": [{"id": "Пара", "name": "Пара", "context": "курс Python", "files": [notes]}]}
     client = make_client(cfg)
     assert isinstance(client, ClaudeClient)
 

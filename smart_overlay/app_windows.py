@@ -39,6 +39,7 @@ _ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 PREFIX = "Smart Overlay"  # так страница называется, пока не загрузилась
 SETTINGS_TITLES = tuple(MESSAGES["web.title"])
 HISTORY_TITLES = tuple(MESSAGES["web.history_title"])
+SETUP_TITLES = tuple(MESSAGES["web.su_title_window"])
 
 
 def _title(hwnd: int) -> str:

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Smart Overlay</title>
+<link rel="stylesheet" href="subject.css">
+</head>
+<body>
+<div id="root">
+  <div id="head">
+    <span id="dot"></span>
+    <div id="titles">
+      <div id="title"></div>
+      <div id="recording"></div>
+    </div>
+    <button id="later" data-icon="close"></button>
+  </div>
+  <button id="suggested" hidden>
+    <span id="suggested-name"></span>
+    <span id="reason"></span>
+    <span id="countdown" hidden></span>
+    <span id="bar" hidden></span>
+  </button>
+  <div id="others" hidden></div>
+  <div id="items"></div>
+</div>
+<script src="icons.js"></script>
+<script src="subject_page.js"></script>
+</body>
+</html>

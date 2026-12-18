@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "faster-whisper>=1.2",
-    "nvidia-cublas-cu12",
     "PyAudioWPatch",
     "soxr",
     "mss",
@@ -19,12 +18,12 @@ dependencies = [
     "anthropic>=2.14",
     "httpx2",
     "httpx",
-    "ziamath",
     "PySide6-Essentials",
     "numpy",
 ]
 
 [project.optional-dependencies]
+nvidia = ["nvidia-cublas-cu12"]  # 915 МБ; install.ps1 ставит, только если видеокарта умеет CUDA
 dev = ["pytest"]
 
 [project.gui-scripts]

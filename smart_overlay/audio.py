@@ -166,6 +166,10 @@ class PhraseSegmenter:
             return self._finish(trailing_silence=0)
         return None
 
+    def flush(self) -> np.ndarray | None:
+        """Закрывает начатую фразу, не дожидаясь паузы."""
+        return self._finish(self._silence_run) if self._phrase else None
+
     def _step(self, frame: np.ndarray, prob: float) -> np.ndarray | None:
         if not self._phrase:
             self._pre_roll.append(frame)

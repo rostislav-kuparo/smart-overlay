@@ -1,0 +1,343 @@
+"""Старт и конец записи в Controller: один вход, окно выбора предмета, ожидание фраз, восстановление, настройки."""
+
+import time
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from PySide6.QtCore import QObject, QTimer
+
+from smart_overlay import app as app_module
+from smart_overlay import context_files, electron_ui, lecture, lecture_notes, subjects
+from smart_overlay.app import Controller
+from smart_overlay.config import ConfigStore, find_preset, new_preset
+from smart_overlay.i18n import set_language
+from tests.test_electron_ui import EventHost, qapp  # noqa: F401 — фикстура
+from tests.test_journal import broken, events, no_screen
+
+
+class FakePipeline:
+    asr_model, asr_device = "small", "cpu"
+    role = "speech"
+    lecture_quiet = False
+    loading = False
+
+    def __init__(self, *args):
+        self.calls = []
+        self.drains = []
+        self.left = 0
+
+    def drain(self, token):
+        self.drains.append(token)
+
+    def pending(self, token):
+        return self.left
+
+    def __getattr__(self, name):
+        return lambda *args: self.calls.append((name, *args))
+
+
+def names(pipeline):
+    return [call[0] for call in pipeline.calls]
+
+
+@pytest.fixture
+def ctl(qapp, tmp_path, monkeypatch):  # noqa: F811
+    """Controller без окон, звука и настоящих настроек: всё на временных папках."""
+    set_language("ru")
+    monkeypatch.setattr(context_files, "CONTEXT_DIR", tmp_path / "files")
+    monkeypatch.setattr(lecture, "MeetingGrabber", lambda: no_screen)
+    meeting = {"name": ""}
+    monkeypatch.setattr(lecture, "meeting_name", lambda: meeting["name"])
+    store = ConfigStore(tmp_path / "config.toml")
+    maths, ukrainian, physics = new_preset("Матан", subject_id="s-1"), new_preset("Укр Мова"), new_preset("Фізика")
+
+    def setup(cfg):
+        cfg["presets"].update(items=[maths, ukrainian, physics, new_preset("Спрятан", hidden=True)],
+                              active=ukrainian["id"])
+        cfg["lecture"].update(folder=str(tmp_path / "lessons"), interval_s=0.5, open_when_done=False)
+
+    store.update(setup)
+    c = Controller.__new__(Controller)
+    QObject.__init__(c)
+    c.store, c.pipeline, c.overlay, c._tray = store, FakePipeline(), MagicMock(), MagicMock()
+    c.usage, c.glass, c.answers = MagicMock(), MagicMock(), {}
+    c.telegram = MagicMock()
+    c._tray_rebuild, c._lecture_timer = MagicMock(), MagicMock()
+    c._drain_progress = {}
+    c._drain_timer = QTimer(c, interval=10)
+    c._drain_timer.timeout.connect(c._follow_drain)
+    c.runtime = {"listening": True}
+    c.lessons = SimpleNamespace(current=None)
+    c.status = ("", "")
+    c._lecture, c._draining, c._finishing, c._exiting = None, {}, {}, False
+    c._auto_lecture = c._meeting_declined = False
+    c._meeting_missing, c._lesson_preset, c._lesson_hint, c._offered = 0, None, "", None
+    c._meetings = subjects.MeetingMemory(tmp_path / "meetings.json")
+    c.host = EventHost()
+    c.subject = electron_ui.ElectronSubject(c.host)
+    c.subject.picked.connect(c._on_subject_picked)
+    c._subject_timer = QTimer(c, singleShot=True, interval=60)
+    c._subject_timer.timeout.connect(c._accept_subject)
+    c.subject.dismissed.connect(lambda _: c._subject_timer.stop())
+    c.done = []
+    c.lecture_done.connect(lambda *args: c.done.append(args))
+    c.settings_changed.connect(c._apply)
+    c.meeting, c.maths, c.ukrainian, c.physics = meeting, maths, ukrainian, physics
+    c.root = tmp_path / "lessons"
+    yield c
+    for recorder in [c._lecture, *(r for r, _ in c._draining.values())]:
+        if recorder is not None:
+            recorder.stop()
+
+
+def spin(qapp, condition, timeout=5.0):  # noqa: F811
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "не дождались"
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
+def window(ctl) -> dict | None:
+    """Что сейчас показывает окно выбора."""
+    last = [m for m in ctl.host.sent if m["type"] == "subject"]
+    return last[-1] if last and last[-1]["action"] == "open" else None
+
+
+def answer(ctl, value: str, action: str = "pick", recording: str = "") -> None:
+    ctl.host.event.emit({"type": "subject_action", "action": action, "value": value,
+                         "recording": recording or ctl._lecture.recording_id})
+
+
+def subject(ctl) -> tuple:
+    last = [e for e in events(ctl._lecture.folder) if e["type"] == "subject"][-1]
+    assert last["preset_id"] == ctl._lecture.preset_id and last["source"] == ctl._lecture.subject_source
+    return last["name"], last["source"]
+
+
+# ---------- подсказка ----------
+
+def test_suggestion_order(ctl):
+    cfg, memory = ctl.store.get(), ctl._meetings
+    memory.remember("Лекція  з фізики", ctl.physics["id"])
+    memory.remember("Видалена", "нет такого")
+
+    def hint(**kwargs):
+        s = subjects.suggest(cfg, memory, **kwargs)
+        return s.preset["name"] if s.preset else None, s.source
+
+    assert hint(lesson_preset=ctl.maths["id"], meeting="лекція з Фізики") == ("Матан", "schedule")
+    assert hint(lesson_preset="удалён", meeting="лекція з Фізики") == ("Фізика", "remembered")
+    assert hint(meeting="Видалена")[0] == "Укр Мова"
+    cfg["presets"]["active"] = ""
+    assert hint()[0] is None
+    assert subjects.MeetingMemory(memory._path).get("ЛЕКЦІЯ З ФІЗИКИ") == ctl.physics["id"]
+
+
+def test_broken_memory_is_not_fatal(tmp_path):
+    (tmp_path / "m.json").write_text("[1", encoding="utf-8")
+    assert not subjects.MeetingMemory(tmp_path / "m.json").get("a")
+
+
+# ---------- старт ----------
+
+def test_recording_starts_at_once_and_stays_unconfirmed_without_an_answer(ctl, qapp):  # noqa: F811
+    ctl.meeting["name"] = "Семінар"
+    ctl.toggle_lecture()
+    assert ctl._lecture is not None
+    shown = window(ctl)
+    assert shown["suggested"] == ctl.ukrainian["id"] and shown["until"] == 0
+    assert [i["label"] for i in shown["items"]] == ["Матан", "Укр Мова", "Фізика"]
+    assert subject(ctl) == ("Укр Мова", "unconfirmed")
+    answer(ctl, "", "dismiss")
+    assert window(ctl) is None
+    time.sleep(0.1)
+    qapp.processEvents()
+    assert subject(ctl) == ("Укр Мова", "unconfirmed") and not ctl._meetings.get("Семінар")
+
+    ctl.choose_subject()  # позже, с панели
+    answer(ctl, ctl.physics["id"], recording="другая запись")
+    assert subject(ctl) == ("Укр Мова", "unconfirmed")
+    answer(ctl, ctl.physics["id"])
+    assert window(ctl) is None and subject(ctl) == ("Фізика", "picked")
+    assert ctl._meetings.get("семінар") == ctl.physics["id"]
+    ctl.choose_subject()
+    assert window(ctl)["suggested"] == ctl.physics["id"]
+    answer(ctl, "")
+    assert subject(ctl) == ("", "picked") and ctl._lecture.confirmed
+
+
+def test_agreeing_keeps_the_source_of_the_suggestion(ctl):
+    ctl._meetings.remember("Семінар", ctl.maths["id"])
+    ctl.meeting["name"] = "Семінар"
+    ctl.start_lecture()
+    answer(ctl, ctl.maths["id"])
+    assert subject(ctl) == ("Матан", "remembered")
+
+
+def test_lesson_accepts_its_subject_by_itself(ctl, qapp):  # noqa: F811
+    ctl._start_lesson("Вища математика", ctl.maths["id"])
+    assert ctl._lecture is not None
+    shown = window(ctl)
+    assert shown["suggested"] == ctl.maths["id"] and shown["until"] > time.time() * 1000
+    assert subject(ctl)[1] == "unconfirmed"
+    spin(qapp, lambda: ctl._lecture.confirmed)
+    assert subject(ctl) == ("Матан", "schedule") and window(ctl) is None
+    assert events(ctl._lecture.folder)[0]["trigger"] == "schedule"
+
+
+def test_dismissing_the_window_cancels_the_countdown(ctl, qapp):  # noqa: F811
+    ctl._start_lesson("Урок", ctl.maths["id"])
+    answer(ctl, "", "dismiss")
+    time.sleep(0.15)
+    qapp.processEvents()
+    assert subject(ctl) == ("Матан", "unconfirmed")
+
+
+def test_lesson_adopts_a_running_recording(ctl, qapp):  # noqa: F811
+    ctl.start_lecture("auto")
+    running = ctl._lecture
+    ctl._start_lesson("Урок", ctl.maths["id"])
+    assert ctl._lecture is running and window(ctl)["suggested"] == ctl.maths["id"]
+    spin(qapp, lambda: running.confirmed)
+    assert subject(ctl) == ("Матан", "schedule")
+
+
+def test_lesson_does_not_override_the_users_choice(ctl, qapp):  # noqa: F811
+    ctl.start_lecture()
+    answer(ctl, ctl.physics["id"])
+    ctl._start_lesson("Урок", ctl.maths["id"])
+    assert window(ctl)["suggested"] == ctl.maths["id"] and window(ctl)["until"] == 0  # только предложение
+    time.sleep(0.15)
+    qapp.processEvents()
+    assert subject(ctl) == ("Фізика", "picked")
+    answer(ctl, ctl.maths["id"])
+    assert subject(ctl) == ("Матан", "schedule")
+
+
+def test_manual_start_during_a_lesson_suggests_it_without_a_countdown(ctl, monkeypatch):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 14, 9, 30)  # понедельник
+
+    monkeypatch.setattr(app_module, "datetime", Now)
+    ctl.store.update(lambda cfg: cfg["schedule"].update(lessons=[
+        {"name": "Матан", "days": [0], "start": "09:25", "end": "10:55", "link": "", "preset": ctl.maths["id"]}]))
+    ctl.start_lecture()
+    assert window(ctl)["suggested"] == ctl.maths["id"]
+    assert window(ctl)["until"] == 0 and not ctl._subject_timer.isActive()
+
+
+def test_meeting_name_learned_during_the_recording(ctl):
+    ctl._meetings.remember("Фізика (лекція)", ctl.physics["id"])
+    ctl.start_lecture()
+    ctl.meeting["name"] = "Фізика (лекція)"
+    ctl._follow_meeting()
+    assert window(ctl)["suggested"] == ctl.physics["id"] and subject(ctl) == ("Фізика", "unconfirmed")
+    assert "Фізика (лекція)" in [e["name"] for e in events(ctl._lecture.folder) if e["type"] == "meeting"]
+
+
+def test_no_presets_no_window(ctl):
+    ctl.store.update(lambda cfg: cfg["presets"].update(items=[], active=""))
+    ctl.start_lecture()
+    assert ctl._lecture is not None and window(ctl) is None and not ctl._lecture.confirmed
+
+
+# ---------- конец ----------
+
+def test_stop_waits_for_the_last_phrases(ctl, qapp):  # noqa: F811
+    ctl.start_lecture()
+    first = ctl._lecture
+    answer(ctl, ctl.physics["id"])
+    spoken = time.monotonic()
+    time.sleep(0.02)
+    ctl.stop_lecture()
+    assert ctl._lecture is None and window(ctl) is None
+    assert ctl.pipeline.drains == [first.recording_id]
+    assert lecture.read_events(first.folder)[-1]["type"] != "stop"
+    ctl.start_lecture()  # следующий урок можно начать сразу
+    second = ctl._lecture
+    ctl._on_phrase("Домашнє завдання.", spoken, spoken + 0.01, None)
+    ctl._on_drained(first.recording_id)
+    spin(qapp, lambda: ctl.done)
+    ctl._on_drained(first.recording_id)  # предел ожидания сработал позже — уже ничего
+    log = events(first.folder)
+    assert [e["text"] for e in log if e["type"] == "phrase"] == ["Домашнє завдання."] and log[-1]["reason"] == "user"
+    assert not any(e["type"] == "phrase" for e in events(second.folder))
+    assert "Домашнє завдання." in Path(ctl.done[0][0]).read_text(encoding="utf-8") and len(ctl.done) == 1
+    assert len(find_preset(ctl.store.get(), ctl.physics["id"])["files"]) == 1  # прикрепился к выбранному предмету
+    assert find_preset(ctl.store.get(), ctl.ukrainian["id"])["files"] == []
+
+
+def test_waiting_has_a_limit(ctl, qapp, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app_module, "DRAIN_LIMIT_S", 0.05)
+    ctl.start_lecture()
+    folder = ctl._lecture.folder
+    ctl.stop_lecture("meeting_ended")
+    spin(qapp, lambda: ctl.done)
+    assert not ctl._draining and events(folder)[-1]["reason"] == "meeting_ended"
+
+
+def test_slow_recognition_shows_progress_until_it_stalls(ctl, qapp, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(app_module, "DRAIN_STALL_S", 0.3)
+    ctl.pipeline.left = 5
+    ctl.start_lecture()
+    ctl.stop_lecture()
+    for left in (4, 3, 2):  # дольше предела простоя, но очередь движется
+        end = time.monotonic() + 0.2
+        spin(qapp, lambda: time.monotonic() > end)
+        assert ctl._draining and str(ctl.pipeline.left) in ctl.status[0]
+        ctl.pipeline.left = left
+    spin(qapp, lambda: ctl.done)
+    assert not ctl._draining and not ctl._drain_timer.isActive()
+
+
+def test_exit_during_a_lesson(ctl, monkeypatch):
+    monkeypatch.setattr(app_module, "EXIT_DRAIN_S", 0.1)
+    ctl.start_lecture()
+    folder = ctl._lecture.folder
+    ctl._exiting = True
+    ctl._finish_lectures_at_exit()
+    assert events(folder)[-1]["reason"] == "app_exit" and (folder / lecture_notes.HTML_NAME).exists()
+
+
+def test_recovery_at_start(ctl):
+    ctl.root.mkdir()
+    folder = broken(ctl.root, "Сбой", {"type": "subject", "t": 1, "preset_id": ctl.maths["id"], "name": "Матан",
+                                       "source": "picked"})
+    ctl.start_lecture()
+    ctl._recover_lectures()
+    ctl._recover_lectures()
+    assert (folder / lecture_notes.HTML_NAME).exists() and lecture_notes.load(folder).stopped == "recovered"
+    assert len(find_preset(ctl.store.get(), ctl.maths["id"])["files"]) == 1
+    assert events(ctl._lecture.folder)[-1]["type"] == "subject"  # идущую запись не тронули
+
+
+# ---------- настройки ----------
+
+def changed(ctl, section, key, value):
+    return ctl.store.update(lambda cfg: cfg[section].__setitem__(key, value))
+
+
+def test_new_settings_reach_the_pipeline_even_with_a_new_schedule(ctl, monkeypatch):
+    monkeypatch.setattr(ctl, "_update_autostart", MagicMock())
+    ctl.runtime["listening"] = False  # пауза
+    lesson = {"name": "Матан", "days": [0], "start": "09:25", "end": "10:55", "link": "", "preset": ctl.maths["id"]}
+    old, new = changed(ctl, "schedule", "lessons", [lesson])
+    ctl._apply(old, new)
+    assert ("update_config", new) in ctl.pipeline.calls and ctl._update_autostart.called
+    assert ctl.runtime["listening"] is False  # смена расписания паузу не снимает
+
+
+def test_restart_resumes_listening(ctl, monkeypatch):
+    monkeypatch.setattr(app_module, "Pipeline", FakePipeline)
+    ctl.events = ctl.history = None
+    ctl.runtime["listening"] = False
+    before = ctl.pipeline
+    ctl._apply(*changed(ctl, "whisper", "model", "small"))
+    assert "stop" in names(before) and ctl.pipeline is not before and "start" in names(ctl.pipeline)
+    assert ctl.runtime["listening"] is True

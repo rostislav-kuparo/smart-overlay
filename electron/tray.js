@@ -26,6 +26,10 @@ function update(message) {
   }
   if (message.tooltip !== undefined) tray.setToolTip(message.tooltip);
   if (message.items) tray.setContextMenu(Menu.buildFromTemplate(build(message.items)));
+  if (message.balloon) {
+    tray.displayBalloon({ title: String(message.balloon.title || ""), content: String(message.balloon.content || ""),
+      iconType: "info" });
+  }
 }
 
 function destroy() {

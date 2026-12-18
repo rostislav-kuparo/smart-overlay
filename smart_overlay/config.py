@@ -1,10 +1,14 @@
 """Настройки: схема (из неё строятся значения по умолчанию, WebUI и config.toml), чтение, проверка и запись."""
 
 import copy
+import datetime
 import json
+import logging
 import os
+import re
 import threading
 import tomllib
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +20,8 @@ LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SmartOverlay"
 CONFIG_PATH = APP_DIR / "config.toml"
 LOG_PATH = APP_DIR / "smart_overlay.log"
 INSTANCE_PATH = APP_DIR / "instance.json"
+
+log = logging.getLogger(__name__)
 
 ANSWER_PROMPT = """\
 Ты — ассистент, который в реальном времени помогает пользователю во время разговора, созвона или занятия.
@@ -50,6 +56,15 @@ CHECK_PROMPT = """\
 Если это вопрос — в поле question верни его полную самодостаточную формулировку с учётом контекста, \
 на языке оригинала. Иначе is_question = false и пустой question.
 """
+
+# Важные фразы в речи лектора — выделяются в конспекте урока
+BOT_SERVER = "https://bot.torvena.eu"  # бот группы: студентам остаётся ввести только код
+DEFAULT_KEYPHRASES = (
+    "это важно, важно запомнить, запишите, записывайте, обратите внимание, на экзамене, будет на экзамене, "
+    "будет на контрольной, это надо знать, "
+    "це важливо, важливо запам'ятати, запишіть, записуйте, зверніть увагу, на іспиті, буде на іспиті, "
+    "на екзамені, буде на контрольній, це треба знати"
+)
 
 LANGUAGES = (
     ("ru", T("Русский", "Російська", "Russian")),
@@ -90,7 +105,7 @@ class Field:
     label: T
     help: T | None = None
     # text | secret | int | float | bool | select | textarea | hotkey | audio_device | monitor | hidden
-    # | preset_active | preset_list
+    # | preset_active | preset_list | lesson_list
     kind: str = ""
     options: tuple = ()  # для select — допустимые (значение, подпись); для text — подсказки (значение, "")
     min: float | None = None
@@ -307,6 +322,18 @@ SCHEMA: tuple[Section, ...] = (
               min=5, max=60, step=1),
     ), restart=True),
     Section("whisper", T("Распознавание речи", "Розпізнавання мовлення", "Speech recognition"), (
+        Field("role", "speech", T("Что делает этот ПК", "Що робить цей ПК", "What this PC does"),
+              T("Слайды и отметки записываются и без распознавания речи — для слабых ПК. «Только получать конспекты»: "
+                "ничего не записывать, конспекты приходят в группу Telegram от других.",
+                "Слайди та позначки записуються й без розпізнавання мовлення — для слабких ПК. «Лише отримувати "
+                "конспекти»: нічого не записувати, конспекти приходять у групу Telegram від інших.",
+                "Slides and marks are recorded even without speech recognition — for weak PCs. “Only receive notes”: "
+                "record nothing, notes come to the Telegram group from others."),
+              kind="select", options=(
+                  ("speech", T("Распознавать речь", "Розпізнавати мовлення", "Recognize speech")),
+                  ("slides", T("Только слайды и отметки", "Лише слайди та позначки", "Slides and marks only")),
+                  ("receive", T("Только получать конспекты", "Лише отримувати конспекти", "Only receive notes")),
+              )),
         Field("model", "large-v3-turbo", T("Модель Whisper", "Модель Whisper", "Whisper model"),
               T("Скачивается при первом запуске. Модели меньше работают быстрее, но ошибаются чаще.",
                 "Завантажується під час першого запуску. Менші моделі працюють швидше, але частіше помиляються.",
@@ -323,13 +350,20 @@ SCHEMA: tuple[Section, ...] = (
         Field("device", "cuda", T("Где распознавать", "Де розпізнавати", "Run on"), kind="select", options=(
             ("cuda", T("Видеокарта NVIDIA (CUDA)", "Відеокарта NVIDIA (CUDA)", "NVIDIA GPU (CUDA)")),
             ("cpu", T("Процессор — медленно", "Процесор — повільно", "CPU — slow")),
-        )),
+        ), help=T("На процессоре фразы распознаются по несколько сразу, поэтому во время записи лекции ответы на вопросы "
+                  "выключены.",
+                  "На процесорі фрази розпізнаються по кілька одразу, тому під час запису лекції відповіді на питання "
+                  "вимкнені.",
+                  "On the CPU several phrases are recognized at once, so answers to questions are off while a lecture is "
+                  "being recorded.")),
         Field("compute_type", "float16", T("Точность вычислений", "Точність обчислень", "Compute precision"),
               T("Для процессора выберите int8.", "Для процесора виберіть int8.", "Choose int8 for the CPU."),
               kind="select", options=(
                   ("float16", T("float16 — для видеокарты", "float16 — для відеокарти", "float16 — for GPU")),
                   ("int8_float16", T("int8_float16 — меньше видеопамяти", "int8_float16 — менше відеопам'яті",
                                      "int8_float16 — less VRAM")),
+                  ("int8_float32", T("int8_float32 — для GTX 10xx", "int8_float32 — для GTX 10xx",
+                                     "int8_float32 — for GTX 10xx")),
                   ("int8", T("int8 — для процессора", "int8 — для процесора", "int8 — for CPU")),
               )),
         Field("beam_size", 5, T("Ширина поиска (beam size)", "Ширина пошуку (beam size)", "Beam size"),
@@ -453,6 +487,139 @@ SCHEMA: tuple[Section, ...] = (
         "Сервіс і пресет — ті самі, що для звичайних відповідей. Гарячі клавіші — у розділі «Гарячі клавіші».",
         "Uses the same service and preset as regular answers. Hotkeys are in the Hotkeys section.",
     )),
+    # ---------- конспект урока (lecture.py, lecture_notes.py) ----------
+    Section("lecture", T("Конспект урока", "Конспект уроку", "Lecture notes"), (
+        Field("source", "teams", T("Что снимать", "Що знімати", "What to capture"),
+              T("Окно Teams снимается само по себе, даже если поверх открыты другие окна: оверлей, уведомления и ваши окна не попадут в слайды.",
+                "Вікно Teams знімається саме по собі, навіть якщо поверх відкриті інші вікна: оверлей, сповіщення й ваші вікна не потраплять у слайди.",
+                "The Teams window is captured on its own, even when other windows cover it: the overlay, notifications and your windows stay out."),
+              kind="select", options=(
+                  ("teams", T("Окно Teams (если не открыто — монитор)", "Вікно Teams (якщо не відкрите — монітор)",
+                              "Teams window (monitor if it isn't open)")),
+                  ("monitor", T("Монитор из раздела «Скриншот»", "Монітор із розділу «Скриншот»",
+                                "Monitor from the Screenshot section")),
+              )),
+        Field("interval_s", 1.5, T("Сравнивать экран раз в, с", "Порівнювати екран раз на, с", "Compare the screen every, s"),
+              min=0.5, max=5.0, step=0.5),
+        Field("sensitivity", 5, T("Новый слайд, если изменилось, %", "Новий слайд, якщо змінилося, %",
+                                  "New slide when changed, %"),
+              T("Меньше — чаще новые слайды (в том числе от мелких изменений), больше — реже. Видео преподавателя "
+                "и плитки участников не учитываются: программа сама замечает места, которые всё время меняются.",
+                "Менше — частіше нові слайди (зокрема від дрібних змін), більше — рідше. Відео викладача "
+                "й плитки учасників не враховуються: програма сама помічає місця, що весь час змінюються.",
+                "Lower means more slides (including from small changes), higher means fewer. The lecturer's video and "
+                "participant tiles are ignored: the app notices areas that change all the time."),
+              min=1, max=50, step=1),
+        Field("keyphrases", DEFAULT_KEYPHRASES, T("Важные фразы", "Важливі фрази", "Key phrases"),
+              T("Через запятую. Фраза, в которой прозвучало одно из них, выделяется в конспекте.",
+                "Через кому. Фраза, у якій прозвучала одна з них, виділяється в конспекті.",
+                "Comma-separated. A phrase containing one of them is highlighted in the notes."),
+              kind="textarea", save_default=False),
+        Field("auto_start", False, T("Начинать запись, когда открыта встреча Teams",
+                                     "Починати запис, коли відкрита зустріч Teams", "Start recording when a Teams meeting is open"),
+              T("Программа сама замечает встречу и пишет конспект с её названием, а когда встреча закрыта — "
+                "останавливает запись. Остановили вручную — до конца этой встречи больше не начинает.",
+                "Програма сама помічає зустріч і пише конспект з її назвою, а коли зустріч закрита — зупиняє "
+                "запис. Зупинили вручну — до кінця цієї зустрічі більше не починає.",
+                "The app notices the meeting and records notes under its name, and stops when the meeting is "
+                "closed. If you stop it yourself, it won't start again until this meeting ends.")),
+        Field("answer_questions", False, T("Отвечать на вопросы во время записи", "Відповідати на питання під час запису",
+                                           "Answer questions while recording"),
+              T("Выключено — окна с ответами не появляются, пока идёт запись конспекта.",
+                "Вимкнено — вікна з відповідями не з'являються, поки триває запис конспекту.",
+                "Off: no answer windows pop up while the notes are being recorded.")),
+        Field("ai_summary", False, T("Выжимка ИИ в конце", "Стислий виклад ШІ наприкінці", "AI summary at the end"),
+              T("После урока выбранная модель пишет короткую выжимку: главное, по темам и что велели запомнить. "
+                "Уходит только текст урока, без слайдов и файлов пресета.",
+                "Після уроку вибрана модель пише короткий виклад: головне, за темами і що наказали запам'ятати. "
+                "Надсилається лише текст уроку, без слайдів і файлів пресету.",
+                "After the lesson the selected model writes a short summary: key points, by topic and what to "
+                "remember. Only the lesson text is sent, no slides or preset files.")),
+        Field("attach_to_preset", True, T("Прикреплять конспект к пресету", "Прикріплювати конспект до пресету",
+                                          "Attach the notes to the preset"),
+              T("Конспект (выжимка и текст по слайдам) добавляется в файлы пресета, выбранного предметом записи, "
+                "— на следующих занятиях модель отвечает с учётом пройденного.",
+                "Конспект (виклад і текст за слайдами) додається до файлів пресету, вибраного предметом запису, "
+                "— на наступних заняттях модель відповідає з урахуванням пройденого.",
+                "The notes (summary and text by slide) are added to the files of the preset chosen as the recording's "
+                "subject, so in later classes the model answers with what was covered in mind.")),
+        Field("open_when_done", True, T("Открыть конспект, когда готов", "Відкрити конспект, коли готовий",
+                                        "Open the notes when ready")),
+        Field("folder", "", T("Папка для конспектов", "Тека для конспектів", "Notes folder"),
+              T("Пусто — «Документы\\Smart Overlay\\Конспекты». У каждого урока своя папка: слайды, полный текст, "
+                "конспект.html и конспект.md.",
+                "Порожньо — «Документи\\Smart Overlay\\Конспекти». У кожного уроку своя тека: слайди, повний текст, "
+                "конспект.html і конспект.md.",
+                "Empty means Documents\\Smart Overlay\\Конспекты. Each lesson gets its own folder: slides, the full "
+                "text, конспект.html and конспект.md.")),
+    ), description=T(
+        "Кнопка ● на панели, пункт в трее или Ctrl+Alt+L: программа записывает речь и сохраняет слайд каждый раз, "
+        "когда картинка на экране сменилась. Ctrl+Alt+K — отметить важный момент. После остановки — конспект: "
+        "каждый слайд, а под ним то, что говорили, пока он был на экране.",
+        "Кнопка ● на панелі, пункт у треї або Ctrl+Alt+L: програма записує мовлення і зберігає слайд щоразу, "
+        "коли картинка на екрані змінилася. Ctrl+Alt+K — позначити важливий момент. Після зупинки — конспект: "
+        "кожен слайд, а під ним те, що казали, поки він був на екрані.",
+        "The ● toolbar button, the tray item or Ctrl+Alt+L: the app records speech and saves a slide every time "
+        "the picture on screen changes. Ctrl+Alt+K marks an important moment. When you stop, you get notes: "
+        "each slide followed by what was said while it was on screen.",
+    )),
+    Section("schedule", T("Расписание уроков", "Розклад уроків", "Lesson schedule"), (
+        Field("enabled", False, T("Заходить на уроки по расписанию", "Заходити на уроки за розкладом",
+                                  "Join lessons on schedule"),
+              T("За минуту до начала программа открывает встречу в Teams под вашей учётной записью, выключает "
+                "микрофон и камеру и нажимает «Присоединиться». Если кнопок не нашлось — не жмёт наугад, а "
+                "просит зайти самим.",
+                "За хвилину до початку програма відкриває зустріч у Teams під вашим обліковим записом, вимикає "
+                "мікрофон і камеру й натискає «Приєднатися». Якщо кнопок не знайшлося — не тисне навмання, а "
+                "просить зайти самостійно.",
+                "A minute before the start the app opens the meeting in Teams under your account, turns the "
+                "microphone and camera off and presses Join. If it can't find the buttons it doesn't click "
+                "blindly and asks you to join yourself.")),
+        Field("join_before_min", 1, T("Заходить заранее, мин", "Заходити заздалегідь, хв", "Join early, min"),
+              min=0, max=15, step=1),
+        Field("record", True, T("Записывать конспект урока", "Записувати конспект уроку", "Record lecture notes")),
+        Field("leave", True, T("Выходить из встречи после урока", "Виходити із зустрічі після уроку",
+                               "Leave the meeting after the lesson"),
+              T("Когда время урока вышло и 3 минуты никто не говорит — или когда прошло ещё столько минут, "
+                "сколько указано ниже. Если встречу завершили раньше, запись останавливается сама.",
+                "Коли час уроку минув і 3 хвилини ніхто не говорить — або коли минуло ще стільки хвилин, "
+                "скільки вказано нижче. Якщо зустріч завершили раніше, запис зупиняється сам.",
+                "When the lesson time is over and nobody has spoken for 3 minutes — or after the extra minutes "
+                "below. If the meeting ends earlier, recording stops by itself.")),
+        Field("leave_after_min", 10, T("Не дольше конца урока плюс, мин", "Не довше кінця уроку плюс, хв",
+                                       "At most lesson end plus, min"), min=0, max=60, step=1),
+        Field("autostart", True, T("Запускать программу к уроку", "Запускати програму до уроку",
+                                   "Start the app for the lesson"),
+              T("Задание в Планировщике Windows запускает Smart Overlay за пару минут до урока, если он закрыт, "
+                "и будит компьютер из сна.",
+                "Завдання в Планувальнику Windows запускає Smart Overlay за кілька хвилин до уроку, якщо його "
+                "закрито, і будить комп'ютер зі сну.",
+                "A Windows Task Scheduler task starts Smart Overlay a couple of minutes before the lesson if it's "
+                "closed, and wakes the computer from sleep.")),
+        Field("lessons", [], T("Уроки", "Уроки", "Lessons"), kind="lesson_list"),
+    ), description=T(
+        "Уроки по дням недели со ссылкой на встречу Teams. Ссылку можно скопировать в Teams: событие в "
+        "календаре → «Копировать ссылку». Пресет урока включается на время встречи — конспект прикрепится к нему.",
+        "Уроки за днями тижня з посиланням на зустріч Teams. Посилання можна скопіювати в Teams: подія в "
+        "календарі → «Копіювати посилання». Пресет уроку вмикається на час зустрічі — конспект прикріпиться до нього.",
+        "Lessons by weekday with a Teams meeting link. Copy the link in Teams: the calendar event → Copy link. "
+        "The lesson's preset is switched on for the meeting, and the notes are attached to it.",
+    )),
+    # Этот раздел страница рисует сама (renderTelegram): остальное о группе живёт вне настроек — telegram_link.py
+    Section("telegram", T("Группа в Telegram", "Група в Telegram", "Telegram group"), (
+        Field("server", BOT_SERVER, T("Адрес сервера бота", "Адреса сервера бота", "Bot server address"), kind="text"),
+        Field("send", False, T("Отправлять лекции в группу", "Надсилати лекції в групу", "Send lectures to the group")),
+    )),
+    Section("updates", T("Обновления", "Оновлення", "Updates"), (
+        Field("auto", True, T("Скачивать новые версии самим", "Завантажувати нові версії автоматично",
+                              "Download new versions automatically"),
+              T("Новая версия скачивается в фоне и ставится при следующем запуске, но не во время записи и не перед "
+                "уроком. Если она не запустится, вернётся прежняя.",
+                "Нова версія завантажується у фоні та встановлюється під час наступного запуску, але не під час "
+                "запису й не перед уроком. Якщо вона не запуститься, повернеться попередня.",
+                "A new version downloads in the background and installs at the next start, never during recording or "
+                "right before a lesson. If it doesn't start, the previous one comes back.")),
+    )),
     Section("overlay", T("Строка состояния и вид окон", "Рядок стану та вигляд вікон", "Status window and look"), (
         Field("position", "top-right", T("Положение строки состояния", "Розташування рядка стану",
                                          "Status window position"),
@@ -469,14 +636,6 @@ SCHEMA: tuple[Section, ...] = (
               )),
         Field("x", 0, T("X", "X", "X"), kind="hidden"),
         Field("y", 0, T("Y", "Y", "Y"), kind="hidden"),
-        Field("width", 520, T("Ширина строки, px", "Ширина рядка, px", "Width, px"),
-              T("Удобнее растянуть строку мышью за левый или правый край.",
-                "Зручніше розтягнути рядок мишею за лівий або правий край.",
-                "It's easier to stretch the window by its left or right edge."),
-              min=280, max=3000, step=10),
-        Field("height", 0, T("Высота строки, px", "Висота рядка, px", "Height, px"),
-              T("0 — по содержимому.", "0 — за вмістом.", "0 means it fits the content."),
-              min=0, max=3000, step=10),
         Field("margin", 24, T("Отступ от края экрана, px", "Відступ від краю екрана, px", "Margin from the screen edge, px"),
               min=0, max=200, step=4),
         Field("font_size", 11, T("Размер шрифта, pt", "Розмір шрифту, pt", "Font size, pt"),
@@ -504,8 +663,6 @@ SCHEMA: tuple[Section, ...] = (
                 "Off: drag the status window and stretch it by its edges. On: the mouse passes through it; use "
                 "“Move and resize” mode to reposition it. Answer windows can always be moved and closed."),
               quick=True),
-        Field("show_transcript", True, T("Показывать последнюю распознанную фразу", "Показувати останню розпізнану фразу",
-                                         "Show the last transcribed phrase"), quick=True),
         Field("exclude_from_capture", True, T("Скрывать окна от захвата экрана", "Приховувати вікна від захоплення екрана",
                                               "Hide windows from screen capture"),
               T("Окна программы не попадают на скриншоты, поэтому модель не видит свои прошлые ответы. Побочный эффект: "
@@ -516,23 +673,6 @@ SCHEMA: tuple[Section, ...] = (
                 "Side effect: they are also invisible in screen recordings and screen sharing.")),
     )),
     Section("answers", T("Окна ответов", "Вікна відповідей", "Answer windows"), (
-        Field("engine", "electron", T("Вид программы", "Вигляд програми", "App look"),
-              T("Новый вид (Electron): панель инструментов, окна ответов с плавным текстом, формулами и таблицами, "
-                "настройки и история в окне программы, окно «спросить текстом». Нужна папка electron с установленным "
-                "Electron (ставит install.bat); без неё — простой вид. Окна ответов меняются сразу, панель и трей — "
-                "после перезапуска программы.",
-                "Новий вигляд (Electron): панель інструментів, вікна відповідей із плавним текстом, формулами й "
-                "таблицями, налаштування та історія у вікні програми, вікно «запитати текстом». Потрібна тека electron "
-                "зі встановленим Electron (ставить install.bat); без неї — простий вигляд. Вікна відповідей "
-                "змінюються одразу, панель і трей — після перезапуску програми.",
-                "New look (Electron): toolbar, answer windows with smooth text, formulas and tables, settings and "
-                "history in the app's own window, the «ask in writing» window. Needs the electron folder with Electron "
-                "installed (install.bat does it); otherwise the simple look is used. Answer windows switch at once, "
-                "the toolbar and tray after a restart."),
-              kind="select", options=(
-                  ("electron", T("Новый (Electron)", "Новий (Electron)", "New (Electron)")),
-                  ("qt", T("Простой", "Простий", "Simple")),
-              )),
         Field("position", "below", T("Где открывать новое окно", "Де відкривати нове вікно", "Where new windows open"),
               T("Окна открываются лесенкой, если открыто несколько. Если перетащить окно ответа мышью, новые будут "
                 "открываться там же.",
@@ -546,11 +686,11 @@ SCHEMA: tuple[Section, ...] = (
               )),
         Field("x", 0, T("X", "X", "X"), kind="hidden"),
         Field("y", 0, T("Y", "Y", "Y"), kind="hidden"),
-        Field("width", 0, T("Ширина нового окна, px", "Ширина нового вікна, px", "New window width, px"),
-              T("0 — как у строки состояния. Проще растянуть любое окно ответа мышью — новые откроются такими же.",
-                "0 — як у рядка стану. Простіше розтягнути будь-яке вікно відповіді мишею — нові відкриються такими ж.",
-                "0 means the status window width. Easier: stretch any answer window and new ones open the same size."),
-              min=0, max=3000, step=10),
+        Field("width", 520, T("Ширина нового окна, px", "Ширина нового вікна, px", "New window width, px"),
+              T("Проще растянуть любое окно ответа мышью — новые откроются такими же.",
+                "Простіше розтягнути будь-яке вікно відповіді мишею — нові відкриються такими ж.",
+                "Easier: stretch any answer window and new ones open the same size."),
+              min=280, max=3000, step=10),
         Field("height", 0, T("Высота нового окна, px", "Висота нового вікна, px", "New window height, px"),
               T("0 — окно растёт вместе с ответом, до максимальной высоты.",
                 "0 — вікно росте разом із відповіддю, до максимальної висоти.",
@@ -615,6 +755,10 @@ SCHEMA: tuple[Section, ...] = (
                                          "Answers on screen: show / clear")),
         _hotkey("glass_rescan", "ctrl+alt+shift+w", T("Ответы на экране: пересканировать", "Відповіді на екрані: пересканувати",
                                                 "Answers on screen: rescan")),
+        _hotkey("lecture", "ctrl+alt+l", T("Конспект урока: начать / закончить", "Конспект уроку: почати / закінчити",
+                                           "Lecture notes: start / stop")),
+        _hotkey("lecture_mark", "ctrl+alt+k", T("Конспект: отметить важный момент", "Конспект: позначити важливий момент",
+                                                "Lecture notes: mark an important moment")),
         _hotkey("settings", "ctrl+alt+s", T("Открыть настройки", "Відкрити налаштування", "Open settings")),
         _hotkey("quit", "ctrl+alt+q", T("Выход", "Вихід", "Quit")),
     ), description=T(
@@ -635,9 +779,53 @@ FILE_KEYS = ("id", "name", "mime", "size", "tokens")  # запись о файл
 DEFAULTS = {s.key: {f.key: copy.deepcopy(f.default) for f in s.fields} for s in SCHEMA}
 
 
+# ---------- пресеты ----------
+# Пресет: {id, name, context, files, subject_id, group_name, hidden} (docs/bot-contract.md). На id ссылаются активный
+# пресет, уроки расписания, банк ответов и записи уроков — поэтому переименование ничего не рвёт.
+
+PRESET_DEFAULTS = {"name": "", "context": "", "files": [], "subject_id": "", "group_name": "", "hidden": False}
+
+
+def new_preset(name: str = "", **fields) -> dict:
+    return {"id": str(uuid.uuid4()), **copy.deepcopy(PRESET_DEFAULTS), "name": name, **fields}
+
+
+def find_preset(cfg: dict, preset_id: str) -> dict | None:
+    """Пресет по id; спрятанные (удалённый предмет группы) не находятся."""
+    return next((p for p in visible_presets(cfg) if p["id"] == preset_id), None) if preset_id else None
+
+
+def visible_presets(cfg: dict) -> list[dict]:
+    return [p for p in cfg["presets"]["items"] if not p.get("hidden")]
+
+
 def active_preset(cfg: dict) -> dict | None:
-    name = cfg["presets"]["active"]
-    return next((p for p in cfg["presets"]["items"] if p["name"] == name), None) if name else None
+    return find_preset(cfg, cfg["presets"]["active"])
+
+
+def preset_name(cfg: dict, preset_id: str) -> str:
+    preset = find_preset(cfg, preset_id)
+    return preset["name"] if preset else ""
+
+
+def is_preset_id(value) -> bool:
+    try:
+        return str(uuid.UUID(str(value))) == value
+    except ValueError:
+        return False
+
+
+def drop_preset(cfg: dict, preset_id: str) -> None:
+    """Удаляет пресет и ссылки на него. Предмет группы только прячется — иначе синхронизация вернула бы его."""
+    presets = cfg["presets"]
+    for preset in presets["items"]:
+        if preset["id"] == preset_id and preset.get("subject_id"):
+            preset["hidden"] = True
+    presets["items"] = [p for p in presets["items"] if p["id"] != preset_id or p.get("hidden")]
+    if presets["active"] == preset_id:
+        presets["active"] = ""
+    cfg["schedule"]["lessons"] = [{**lesson, "preset": ""} if lesson.get("preset") == preset_id else lesson
+                                  for lesson in cfg["schedule"]["lessons"]]
 
 
 # ---------- чтение и запись ----------
@@ -663,19 +851,62 @@ def _migrate(data: dict) -> None:
     overlay = data.get("overlay", {})
     if "answers" not in data and "max_height_ratio" in overlay:
         data["answers"] = {"height": overlay.pop("height", 0), "max_height_ratio": overlay.pop("max_height_ratio")}
+    # Простой вид окон (на Qt) убран: ширина его строки состояния была шириной новых окон ответов по умолчанию
+    answers = data.get("answers", {})
+    answers.pop("engine", None)
+    old_width = overlay.pop("width", None)
+    if not answers.get("width") and old_width:
+        data.setdefault("answers", {})["width"] = old_width
+    elif answers.get("width") == 0:
+        answers.pop("width")
+    overlay.pop("height", None)
+    overlay.pop("show_transcript", None)
+    # Выжимка была включена по умолчанию и записалась в файл сама — теперь она только по выбору
+    data.get("lecture", {}).pop("summary", None)
+
+
+def _link_presets(cfg: dict) -> bool:
+    """Раньше на пресет ссылались по названию. Даёт пресетам id и переводит ссылки на них; True — что-то поменялось."""
+    changed = False
+    by_name: dict[str, str] = {}
+    ids: set[str] = set()
+    for preset in cfg["presets"]["items"]:
+        if not is_preset_id(preset.get("id")) or preset["id"] in ids:  # нет id — или пресет скопировали в файле руками
+            preset["id"] = str(uuid.uuid4())
+            changed = True
+        ids.add(preset["id"])
+        if not preset.get("hidden"):
+            by_name.setdefault(preset["name"], preset["id"])
+    active = cfg["presets"]["active"]
+    if active not in ids and active in by_name:
+        cfg["presets"]["active"] = by_name[active]
+        changed = True
+    for lesson in cfg["schedule"]["lessons"]:
+        name = lesson.get("preset", "")
+        if name not in ids and name in by_name:
+            lesson["preset"] = by_name[name]
+            changed = True
+    return changed
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict:
+    return _load(path)[0]
+
+
+def _load(path: Path) -> tuple[dict, bool]:
+    """(настройки, перенесли ли ссылки на пресеты — тогда файл нужно сразу сохранить: новые id должны остаться теми же)"""
     cfg = copy.deepcopy(DEFAULTS)
     if path.exists():
-        with path.open("rb") as f:
-            data = tomllib.load(f)
+        # utf-8-sig: Блокнот и PowerShell дописывают в начало BOM, а TOML его не допускает
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         _migrate(data)
         _merge(cfg, data)
     for preset in cfg["presets"]["items"]:
-        for file in preset.setdefault("files", []):
+        for key, value in PRESET_DEFAULTS.items():
+            preset.setdefault(key, copy.deepcopy(value))
+        for file in preset["files"]:
             file.setdefault("tokens", 0)
-    return cfg
+    return cfg, _link_presets(cfg)
 
 
 def _toml_value(value) -> str:
@@ -683,10 +914,20 @@ def _toml_value(value) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(value)
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{_toml_key(k)} = {_toml_value(v)}" for k, v in value.items() if v is not None) + " }"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     text = str(value)
     if "\n" in text:
         return '"""\n' + text.replace("\\", "\\\\").replace('"', '\\"') + '"""'
     return json.dumps(text, ensure_ascii=False)  # строка JSON — допустимая базовая строка TOML
+
+
+def _toml_key(key: str) -> str:
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key, ensure_ascii=False)
 
 
 def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
@@ -696,7 +937,7 @@ def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
         tables = []
         for field in section.fields:
             value = cfg[section.key][field.key]
-            if field.type == "preset_list":
+            if field.type in ("preset_list", "lesson_list"):
                 tables.append((field, value))  # массив таблиц пишется после простых ключей раздела
                 continue
             lines.append(f"# {tr(field.label)}" + (f". {tr(field.help)}" if field.help else ""))
@@ -706,15 +947,18 @@ def save_config(cfg: dict, path: Path = CONFIG_PATH) -> None:
                 lines.append(f"{field.key} = {_toml_value(value)}")
         lines.append("")
         for field, items in tables:
-            for item in items:
-                lines += [f"[[{section.key}.{field.key}]]", f"name = {_toml_value(item['name'])}",
-                          f"context = {_toml_value(item['context'])}"]
-                if item.get("files"):
-                    files = ", ".join(
-                        "{ " + ", ".join(f"{key} = {_toml_value(f.get(key, 0))}" for key in FILE_KEYS) + " }"
-                        for f in item["files"]
-                    )
-                    lines.append(f"files = [{files}]")
+            for item in items if field.type == "lesson_list" else ():
+                lines += [f"[[{section.key}.{field.key}]]"]
+                lines += [f"{key} = {_toml_value(item.get(key, ''))}" for key in ("name", "start", "end", "link", "preset")]
+                lines += ["days = [" + ", ".join(str(int(d)) for d in item.get("days", [])) + "]", ""]
+            for item in items if field.type == "preset_list" else ():
+                # Все ключи, какие есть: незнакомые (из более новой версии) тоже должны пережить сохранение
+                lines.append(f"[[{section.key}.{field.key}]]")
+                for key, entry in item.items():
+                    if key == "files":
+                        entry = [{k: f.get(k, 0) for k in (*FILE_KEYS, *f)} for f in entry]
+                    if entry is not None and entry != PRESET_DEFAULTS.get(key) or key in ("name", "context"):
+                        lines.append(f"{_toml_key(key)} = {_toml_value(entry)}")
                 lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -732,10 +976,13 @@ class ConfigStore:
     def __init__(self, path: Path = CONFIG_PATH):
         self._path = path
         self._lock = threading.Lock()
-        self._cfg = load_config(path)
+        self.fresh = not path.exists()  # программу запустили впервые
+        self._cfg, migrated = _load(path)
         self.version = 0
         set_language(self._cfg["language"]["interface"])
-        if not path.exists():
+        if migrated:
+            log.info("Настройки: ссылки на пресеты переведены с названий на постоянные id")
+        if migrated or not path.exists():
             save_config(self._cfg, path)
 
     def get(self) -> dict:
@@ -786,7 +1033,15 @@ def _coerce(field: Field, raw, current):
             raise ValueError(msg("error.range", min=f"{field.min:g}", max=f"{field.max:g}"))
         return number
     if kind == "secret" and raw is None:
-        return current  # поле не трогали — ключ остаётся прежним
+        return current
+    if kind == "lesson_list":
+        from .schedule import clean_items
+
+        try:
+            return clean_items(raw)
+        except ValueError as e:
+            number, reason = e.args[0]
+            raise ValueError(msg("error.lesson_" + reason, n=number)) from None  # поле не трогали — ключ остаётся прежним
     text = "" if raw is None else str(raw)
     if kind == "select" and text not in {value for value, _ in field.options}:
         raise ValueError(msg("error.invalid"))
@@ -798,33 +1053,57 @@ def _coerce(field: Field, raw, current):
 
 
 def _validate_presets(incoming: dict, current: dict, cfg: dict, errors: dict[str, str]) -> None:
-    if "items" in incoming:
-        raw = incoming["items"]
-        if not isinstance(raw, list):
-            errors["presets.items"] = msg("error.invalid")
-            return
-        items, seen = [], set()
-        for index, item in enumerate(raw):
-            item = item if isinstance(item, dict) else {}
-            name = str(item.get("name") or "").strip()[:60]
-            context = str(item.get("context") or "").strip()
-            if not name:
-                errors[f"presets.items.{index}.name"] = msg("error.preset_name_empty")
-            elif name.casefold() in seen:
-                errors[f"presets.items.{index}.name"] = msg("error.preset_name_taken", name=name)
-            seen.add(name.casefold())
-            items.append({"name": name, "context": context, "files": _preset_files(item.get("files"))})
-        cfg["presets"]["items"] = items
-        # Активный пресет переименовали — следуем за ним по позиции в списке.
-        names = [p["name"] for p in items]
-        active = current["presets"]["active"]
-        if active and active not in names:
-            old_names = [p["name"] for p in current["presets"]["items"]]
-            index = old_names.index(active) if active in old_names else len(names)
-            cfg["presets"]["active"] = names[index] if index < len(names) else ""
+    """Сливает правки страницы с пресетами по id — в списке current могли появиться файлы или пресеты, о которых
+    открытая страница ещё не знает.
+
+    items — только изменённые и новые пресеты, в них — только изменённые поля: name, context, files (добавить файлы),
+    files_remove (id файлов, которые убрали). removed — id удалённых пресетов. Чего страница не прислала, то остаётся.
+    Остальные поля пресета (subject_id и прочие) страница менять не может.
+    """
+    raw, removed = incoming.get("items", []), incoming.get("removed", [])
+    if not isinstance(raw, list) or not isinstance(removed, list):
+        errors["presets.items"] = msg("error.invalid")
+        return
+    for preset_id in removed:
+        drop_preset(cfg, preset_id)
+    by_id = {p["id"]: p for p in cfg["presets"]["items"]}
+    named: list[tuple[str, dict]] = []  # (метка поля на странице, пресет): названия, которые прислала страница
+    for index, item in enumerate(raw):
+        item = item if isinstance(item, dict) else {}
+        preset_id = item.get("id")
+        preset = by_id.get(preset_id) if isinstance(preset_id, str) else None
+        if preset is None:
+            if preset_id and "name" not in item:
+                continue  # правка пресета, который тем временем удалили
+            preset = new_preset()
+            if is_preset_id(preset_id):
+                preset["id"] = preset_id
+            by_id[preset["id"]] = preset
+            cfg["presets"]["items"].append(preset)
+        elif preset.get("hidden"):
+            continue
+        if "name" in item:
+            preset["name"] = str(item["name"] or "").strip()[:60]
+            named.append((str(preset_id or index), preset))
+        if "context" in item:
+            preset["context"] = str(item["context"] or "").strip()
+        dropped = item.get("files_remove")
+        dropped = set(map(str, dropped)) if isinstance(dropped, list) else set()
+        files = [f for f in preset.get("files", []) if f["id"] not in dropped]
+        known = {f["id"] for f in files}
+        preset["files"] = files + [f for f in _preset_files(item.get("files")) if f["id"] not in known]
+    pending = {id(preset) for _, preset in named}
+    taken = {p["name"].casefold() for p in visible_presets(cfg) if id(p) not in pending}
+    for label, preset in named:
+        name = preset["name"]
+        if not name:
+            errors[f"presets.items.{label}.name"] = msg("error.preset_name_empty")
+        elif name.casefold() in taken:
+            errors[f"presets.items.{label}.name"] = msg("error.preset_name_taken", name=name)
+        taken.add(name.casefold())
     if "active" in incoming:
         active = str(incoming["active"] or "")
-        if active and active not in [p["name"] for p in cfg["presets"]["items"]]:
+        if active and find_preset(cfg, active) is None:
             errors["presets.active"] = msg("error.no_preset", name=active)
         else:
             cfg["presets"]["active"] = active
