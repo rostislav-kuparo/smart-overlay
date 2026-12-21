@@ -30,7 +30,7 @@ from .history import HistoryStore
 from .i18n import msg
 from .llm import PROVIDER_NAMES, Repeat, make_client, other_provider, provider, resolve_api_key, user_names
 from .screenshot import grab_screen
-from .transcriber import JOIN_GAP_S, WINDOW_S, Transcriber
+from .transcriber import JOIN_GAP_S, WINDOW_S, MlxTranscriber, Transcriber
 from .usage import Usage, UsageStore, format_cost, format_tokens
 
 log = logging.getLogger(__name__)
@@ -478,7 +478,7 @@ class Pipeline:
                 log.exception("Ошибка распознавания (%s)", self.rung)
             if not attempt:
                 continue  # разовый сбой — ещё раз, по одной фразе
-            if self.asr_device != "cuda" or self._stop.is_set():
+            if self.asr_device == "cpu" or self._stop.is_set():
                 break
             self._transcriber = transcriber = None  # освободить видеопамять до загрузки следующей
             self._status(msg("status.next_model"), "busy")
@@ -568,10 +568,11 @@ class Pipeline:
         while self._plan and not self._stop.is_set():
             self.rung = rung = self._plan.pop(0)
             try:
-                if not models.ensure_in_background(rung.model, self._show_download, self._stop.is_set):
+                if not models.ensure_in_background(rung.files, self._show_download, self._stop.is_set):
                     return None
-                return Transcriber(models.ensure(rung.model), rung.device, rung.compute_type,
-                                   self._cfg["language"]["speech"], rung.beam_size, cpu_threads=self._threads)
+                load = MlxTranscriber if rung.device == "mlx" else Transcriber
+                return load(models.ensure(rung.files), rung.device, rung.compute_type,
+                            self._cfg["language"]["speech"], rung.beam_size, cpu_threads=self._threads)
             except Exception as e:
                 log.exception("Whisper не запустился: %s", rung)
                 error = e
@@ -590,7 +591,7 @@ class Pipeline:
     def _run_audio(self) -> None:
         a = self._cfg["audio"]
         try:
-            capture = LoopbackCapture(a["device"])
+            capture = LoopbackCapture(a.get("device", ""))  # на macOS устройство не выбирается
             segmenter = PhraseSegmenter(
                 SileroVAD(), a["vad_threshold"], a["min_silence_ms"], a["min_speech_ms"], a["max_phrase_s"]
             )
@@ -903,7 +904,8 @@ class Pipeline:
         if not shot_cfg["enabled"]:
             return None
         try:
-            return grab_screen(shot_cfg["monitor"], shot_cfg["max_side"], shot_cfg["jpeg_quality"])
+            return grab_screen(shot_cfg["monitor"], shot_cfg["max_side"], shot_cfg["jpeg_quality"],
+                               self._cfg["overlay"]["exclude_from_capture"])
         except Exception:
             log.exception("Скриншот не удался — спрашиваю без него")
             return None

@@ -1,8 +1,8 @@
 // Окна настроек и истории: страницы с локального сервера Python в окнах программы.
 // Верхняя панель страницы становится заголовком окна, кнопки Windows рисуются поверх справа.
 
-const { BrowserWindow, dialog, nativeImage } = require("electron");
-const { guardNavigation, log, setTranslucent } = require("./common");
+const { app, BrowserWindow, dialog, nativeImage } = require("electron");
+const { MAC, guardNavigation, log, setTranslucent } = require("./common");
 
 const TITLE_BAR = { color: "#121216", symbolColor: "#ececf1", height: 40 };
 const SIZES = { "/": { width: 1180, height: 860 }, "/history": { width: 1100, height: 820 },
@@ -14,6 +14,7 @@ function open(page, url, icon, strings = {}, style = {}) {
   if (existing && !existing.isDestroyed()) {
     if (existing.isMinimized()) existing.restore();
     existing.show();
+    if (MAC) app.focus({ steal: true }); // программа без значка в Dock сама вперёд не выходит
     existing.focus();
     return;
   }
@@ -57,6 +58,7 @@ function open(page, url, icon, strings = {}, style = {}) {
   });
   win.once("ready-to-show", () => {
     win.show();
+    if (MAC) app.focus({ steal: true });
     win.focus();
   });
   const address = new URL(url);

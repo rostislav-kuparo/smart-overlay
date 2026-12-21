@@ -8,6 +8,7 @@
 <link rel="icon" href="/icon.png">
 <script>
   if (new URLSearchParams(location.search).get("frame") === "electron") document.documentElement.classList.add("titlebar");
+  if (/Mac/.test(navigator.platform)) document.documentElement.classList.add("mac");
 </script>
 <style>
   :root {
@@ -30,6 +31,7 @@
          font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   html.titlebar body { padding-top: 40px; }
+  html.titlebar.mac body::before { padding-left: 84px; }  /* кнопки окна на Mac — слева */
   html.titlebar #scroll { height: calc(100vh - 40px); }
   html.titlebar body::before { content: "Smart Overlay"; position: fixed; z-index: 5; top: 0; left: 0; right: 0; height: 40px;
     padding: 10px 14px; background: var(--bg); color: var(--muted); font-size: 12.5px; -webkit-app-region: drag; }

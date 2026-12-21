@@ -74,6 +74,8 @@ def _schtasks(*args: str) -> subprocess.CompletedProcess:
 
 def apply(lessons: list[Lesson], enabled: bool, before_min: int) -> None:
     """Создаёт или обновляет задание; без уроков или с выключенным автозапуском — удаляет его."""
+    if sys.platform != "win32":  # Планировщика нет: на Mac к началу урока программа должна быть запущена
+        return
     if not enabled or not lessons:
         done = _schtasks("/Delete", "/TN", TASK_NAME, "/F")
         if done.returncode == 0:

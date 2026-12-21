@@ -1,7 +1,7 @@
 """Сервер бота (docs/bot-contract.md): запросы и подключение этого ПК.
 
 Токен устройства хранится отдельно от config.toml — в файле, зашифрованном DPAPI: прочитать его может только этот
-пользователь Windows на этом ПК. В журнал программы и на страницу настроек он не попадает. Вместе с токеном записан
+пользователь Windows на этом ПК; на Mac файл просто закрыт от других пользователей. В журнал программы и на страницу настроек он не попадает. Вместе с токеном записан
 адрес сервера, который его выдал: на другой адрес токен не уйдёт, даже если адрес в настройках сменили.
 """
 
@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -138,10 +139,16 @@ def _dpapi(name: str, data: bytes) -> bytes:
 
 
 def protect(data: bytes) -> bytes:
+    """На Windows — шифрование под учётной записью. На Mac файл просто закрыт от других пользователей (см. save),
+    как и config.toml с ключами API."""
+    if sys.platform != "win32":
+        return data
     return _dpapi("CryptProtectData", data)
 
 
 def unprotect(data: bytes) -> bytes:
+    if sys.platform != "win32":
+        return data
     return _dpapi("CryptUnprotectData", data)
 
 
@@ -172,6 +179,8 @@ class Account:
         with self._lock:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_suffix(".tmp")
+            tmp.unlink(missing_ok=True)
+            tmp.touch(mode=0o600)
             tmp.write_bytes(base64.b64encode(protect(json.dumps(data, ensure_ascii=False).encode())))
             os.replace(tmp, self._path)
             self._data = data

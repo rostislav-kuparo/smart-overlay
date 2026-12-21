@@ -1,7 +1,7 @@
 // Значок в трее и его меню. Меню собирает Python (те же пункты, что были в Qt) и присылает целиком.
 
 const { Menu, Tray, nativeImage } = require("electron");
-const { send } = require("./common");
+const { MAC, send } = require("./common");
 
 let tray = null;
 
@@ -21,7 +21,8 @@ function build(items) {
 
 function update(message) {
   if (!tray) {
-    tray = new Tray(nativeImage.createFromPath(message.icon));
+    const icon = nativeImage.createFromPath(message.icon);
+    tray = new Tray(MAC ? icon.resize({ width: 18, height: 18, quality: "best" }) : icon); // строка меню Mac сама не уменьшает
     tray.on("double-click", () => send({ type: "tray_double_click" }));
   }
   if (message.tooltip !== undefined) tray.setToolTip(message.tooltip);

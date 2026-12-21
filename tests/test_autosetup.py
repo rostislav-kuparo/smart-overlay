@@ -1,6 +1,7 @@
 """Подбор модели под ПК: определение железа, таблица, ступени, сбои, тест скорости, запомненный выбор, старые настройки."""
 
 import copy
+import platform
 import ctypes
 import subprocess
 from dataclasses import replace
@@ -118,7 +119,7 @@ def test_detection_failures_mean_unknown(monkeypatch):
 
 def test_detection_here_and_override(monkeypatch):
     hw = hardware.detect()
-    assert hw.cores and hw.ram_gb and hw.disk_free_gb and hw.avx2 is not None
+    assert hw.cores and hw.ram_gb and hw.disk_free_gb and (hw.avx2 is not None or platform.machine() == "arm64")
     assert 2 <= hardware.threads(hw) <= 8
     monkeypatch.setenv(hardware.OVERRIDE_ENV, '{"cuda_types": [], "gpu": "", "cores": 4, "fast_cores": 4, "лишнее": 1}')
     other = hardware.detect()

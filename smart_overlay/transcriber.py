@@ -1,9 +1,10 @@
-"""Распознавание речи faster-whisper (CTranslate2) на видеокарте или процессоре."""
+"""Распознавание речи: faster-whisper (CTranslate2) на NVIDIA или процессоре, mlx-whisper на Apple Silicon."""
 
 import logging
 import os
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -126,6 +127,47 @@ class Transcriber:
         next(iter(self._segments(noise, word_timestamps=joined, max_new_tokens=tokens, temperature=0.0,
                                  suppress_tokens=[-1, end_of_text], log_prob_threshold=None,
                                  compression_ratio_threshold=None, no_speech_threshold=None)), None)
+        return time.perf_counter() - started
+
+
+class _MlxSegment(NamedTuple):
+    text: str
+    avg_logprob: float
+    no_speech_prob: float
+
+
+class MlxTranscriber(Transcriber):
+    """Видеокарта Apple. Поиска по лучу в mlx-whisper нет, а ожидаемые слова передаются подсказкой перед текстом."""
+
+    def __init__(self, model: str, device: str, compute_type: str, language: str, beam_size: int,
+                 cpu_threads: int = 0):
+        """model — папка со скачанной моделью; точность, ширина поиска и потоки здесь ни на что не влияют."""
+        import mlx_whisper
+
+        log.info("Загрузка Whisper %s на видеокарте Apple…", model)
+        self._mlx = mlx_whisper
+        self._path = model
+        self._language = None if language in ("", "auto") else language
+        self.quality: tuple[float, float] | None = None
+        self.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32))  # первый вызов загружает модель
+
+    def _segments(self, audio: np.ndarray, hotwords: str = "", **options):
+        options.setdefault("condition_on_previous_text", False)
+        reply = self._mlx.transcribe(audio, path_or_hf_repo=self._path, language=self._language, verbose=None,
+                                     without_timestamps=True, initial_prompt=hotwords or None, **options)
+        return [_MlxSegment(s["text"], s["avg_logprob"], s["no_speech_prob"]) for s in reply["segments"]]
+
+    def transcribe_joined(self, phrases: list[np.ndarray], hotwords: str = "") -> list[tuple[str, tuple | None]]:
+        return [(self.transcribe(phrase, hotwords), self.quality) for phrase in phrases]
+
+    def measure(self, seconds: float, joined: bool = False) -> float:
+        from mlx_whisper.tokenizer import get_tokenizer
+
+        noise = np.random.default_rng(1).normal(0, 0.05, int(seconds * SAMPLE_RATE)).astype(np.float32)
+        started = time.perf_counter()
+        self._segments(noise, sample_len=round(seconds * SPEECH_TOKENS_PER_S), temperature=0.0,
+                       suppress_tokens=[-1, get_tokenizer(multilingual=True).eot], logprob_threshold=None,
+                       compression_ratio_threshold=None, no_speech_threshold=None)
         return time.perf_counter() - started
 
 

@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import re
+import sys
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -104,6 +105,10 @@ def list_monitors() -> list[Monitor]:
 
 
 def cursor_position() -> tuple[int, int] | None:
+    if sys.platform == "darwin":
+        from . import macos
+
+        return macos.cursor_position()
     point = wintypes.POINT()
     if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
         return None
@@ -146,8 +151,13 @@ def prepare(full: Image.Image, monitor: Monitor, max_side: int, provider: str, q
 
 
 def grab(monitor: Monitor, max_side: int, provider: str, quality: int = 85) -> Capture:
+    area = {"left": monitor.left, "top": monitor.top, "width": monitor.width, "height": monitor.height}
+    if sys.platform == "darwin":
+        from .capture_macos import grab_area
+
+        return prepare(grab_area(area, max_side, True), monitor, max_side, provider, quality)
     with _MSS() as sct:
-        shot = sct.grab({"left": monitor.left, "top": monitor.top, "width": monitor.width, "height": monitor.height})
+        shot = sct.grab(area)
     full = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     return prepare(full, monitor, max_side, provider, quality)
 

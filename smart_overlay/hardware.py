@@ -14,9 +14,12 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
+
+from .config import HAS_MLX
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +44,7 @@ class Hardware:
     ram_gb: float | None = None
     disk_free_gb: float | None = None
     on_battery: bool | None = None
+    mlx: bool = False  # видеокарта Apple Silicon
     other_gpus: tuple[str, ...] = ()  # AMD и Intel: распознавать на них пока нельзя, но человеку это надо сказать
 
     @property
@@ -214,6 +218,8 @@ def _disk_free() -> float:
 
 def detect() -> Hardware:
     """Около секунды в первый раз (загружается CTranslate2), потом — мгновенно."""
+    if sys.platform == "darwin":
+        return _detect_mac()
     types = _attempt(_cuda_types, ())
     name, total, free = (_attempt(_nvml) or _attempt(_nvidia_smi) or ("", None, None)) if types else ("", None, None)
     cores, fast = _attempt(_cores) or (None, None)
@@ -224,6 +230,17 @@ def detect() -> Hardware:
         other_gpus=tuple(n for n in _attempt(_display_names, []) if "nvidia" not in n.lower()
                          and any(v in n.lower() for v in ("amd", "radeon", "intel"))))
     hw = _overridden(hw)
+    log.info("Железо: %s", asdict(hw))
+    return hw
+
+
+def _detect_mac() -> Hardware:
+    from . import macos
+
+    cores, fast = _attempt(macos.cores) or (None, None)
+    hw = _overridden(Hardware(
+        cpu=_attempt(macos.cpu_name, ""), cores=cores, fast_cores=fast, avx2=_attempt(macos.avx2), ram_gb=_attempt(macos.ram),
+        disk_free_gb=_attempt(_disk_free), on_battery=_attempt(macos.on_battery), mlx=HAS_MLX))
     log.info("Железо: %s", asdict(hw))
     return hw
 

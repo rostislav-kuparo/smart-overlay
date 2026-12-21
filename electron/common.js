@@ -3,6 +3,8 @@
 const { BrowserWindow, screen } = require("electron");
 const path = require("path");
 
+const MAC = process.platform === "darwin";
+
 let sender = () => {};
 
 function setSender(fn) {
@@ -37,6 +39,40 @@ function placeWindow(win, bounds) {
   if (after.width !== b.width || after.height !== b.height || after.x !== b.x || after.y !== b.y) win.setBounds(b);
 }
 
+// Поверх всего; на Mac — ещё и на всех рабочих столах и над программами, развёрнутыми на весь экран
+function floatEverywhere(win) {
+  win.setAlwaysOnTop(true, "screen-saver");
+  if (MAC) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+}
+
+// Пользователь перетащил окно. На Windows «moved» приходит один раз, когда отпустили мышь. На Mac это то же самое,
+// что «move»: событие на каждый шаг, — поэтому ждём, пока окно остановится.
+const MOVE_SETTLE_MS = 250;
+const MOVE_ARMED_MS = 5000; // держали мышь на месте и повели дальше — это всё ещё то же перетаскивание
+function onUserMoved(win, { programmatic, start, done }) {
+  if (!MAC) {
+    win.on("will-move", () => { if (!programmatic()) start(); });
+    win.on("moved", done);
+    return;
+  }
+  let armedUntil = 0;
+  let timer = null;
+  win.on("will-move", () => {
+    if (programmatic()) return;
+    armedUntil = Date.now() + MOVE_ARMED_MS;
+    start();
+    clearTimeout(timer);
+    timer = setTimeout(done, MOVE_ARMED_MS); // нажали на заголовок, но не сдвинули
+  });
+  win.on("move", () => {
+    if (programmatic() || Date.now() > armedUntil) return;
+    armedUntil = Date.now() + MOVE_ARMED_MS;
+    start();
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (!win.isDestroyed()) done(); }, MOVE_SETTLE_MS);
+  });
+}
+
 // Окно поверх экрана: без рамки (но с системными тенью, скруглением и растягиванием), не берёт фокус.
 function floatingWindow(page, options = {}) {
   const win = new BrowserWindow({
@@ -51,6 +87,8 @@ function floatingWindow(page, options = {}) {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
+    // На Mac: панель, щелчок по которой не делает программу активной; первый щелчок сразу нажимает кнопку
+    ...(MAC ? { type: "panel", acceptFirstMouse: true } : {}),
     ...options,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -60,7 +98,7 @@ function floatingWindow(page, options = {}) {
       backgroundThrottling: false,
     },
   });
-  win.setAlwaysOnTop(true, "screen-saver");
+  floatEverywhere(win);
   win.setMenu(null);
   win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
   win.webContents.on("before-input-event", (event, input) => {
@@ -104,7 +142,8 @@ function applyStyle(win, style) {
 // Полупрозрачные окна: фон страницы полупрозрачный, плитки, поля и кнопки — нет (карточки на стекле).
 // Сквозь фон видно то, что под окном, только если у окна материал acrylic и оно «слоистое» (прозрачность < 1):
 // иначе Windows заливает неактивное окно серым. Активное окно (настройки, вопрос) ещё и размывает фон.
-const MATERIAL_SUPPORTED = process.platform === "win32" && Number(require("os").release().split(".")[2]) >= 22621;
+// На Mac размытие даёт vibrancy, и «слоистость» ей не нужна.
+const MATERIAL_SUPPORTED = MAC || (process.platform === "win32" && Number(require("os").release().split(".")[2]) >= 22621);
 const TRANSLUCENT_CSS = `
   :root { --bg: rgba(18, 18, 22, 0.76) !important; }
   html { background: transparent !important; }
@@ -121,7 +160,8 @@ function setTranslucent(win, on, force = false) {
   win.translucentOn = on;
   try {
     win.setBackgroundColor(on ? "#00000000" : "#121216");
-    win.setBackgroundMaterial(on ? "acrylic" : "none");
+    if (MAC) win.setVibrancy(on ? "under-window" : null);
+    else win.setBackgroundMaterial(on ? "acrylic" : "none");
   } catch (error) {
     log(`полупрозрачный фон недоступен: ${error.message}`);
   }
@@ -132,11 +172,11 @@ function setTranslucent(win, on, force = false) {
   win.setOpacity(translucentOpacity(win, win.getOpacity()));
 }
 
-const translucentOpacity = (win, opacity) => (win.translucentOn ? Math.min(opacity, 0.99) : opacity);
+const translucentOpacity = (win, opacity) => (win.translucentOn && !MAC ? Math.min(opacity, 0.99) : opacity);
 
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 
 module.exports = {
-  send, setSender, log, toDip, toPhysical, rectToPhysical, workAreaAt, placeWindow, floatingWindow, guardNavigation,
+  MAC, floatEverywhere, onUserMoved, send, setSender, log, toDip, toPhysical, rectToPhysical, workAreaAt, placeWindow, floatingWindow, guardNavigation,
   applyStyle, setTranslucent, easeOut,
 };

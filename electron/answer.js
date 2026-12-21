@@ -128,6 +128,7 @@ function applyFades(root, base) {
     offset += node.data.length;
   }
   for (const [node, start] of nodes) {
+    if (/^(TABLE|THEAD|TBODY|TR)$/.test(node.parentNode.nodeName)) continue; // перенос строки между ячейками: span стал бы лишней ячейкой
     const end = start + node.data.length;
     const fades = answer.fades.filter((f) => f.from < end && f.to > start);
     if (!fades.length) continue;

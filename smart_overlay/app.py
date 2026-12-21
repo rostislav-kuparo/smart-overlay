@@ -26,6 +26,7 @@ from .llm import PROVIDER_NAMES, other_provider, provider, resolve_api_key
 from .usage import format_cost
 from .pipeline import Events, Pipeline, cancel_answer
 from .settings_server import PACKAGE_DIR, SettingsServer
+from .system import open_path
 from .setup_flow import RUNNING, SetupFlow, windows_language
 from .telegram_link import TelegramLink
 from .update_link import UpdateLink
@@ -34,6 +35,7 @@ from .usage import UsageStore
 log = logging.getLogger(__name__)
 
 ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
+WINDOW_ICON = ICON_PATH if electron_ui.IS_MAC else ICON_PATH.with_suffix(".ico")  # .ico Electron читает только на Windows
 HOTKEYS_RESUME_MS = 20_000  # если окно настроек закрыли во время записи сочетания
 HISTORY_PRUNE_MS = 3_600_000  # раз в час удаляем записи старше срока хранения
 CASCADE_STEP, CASCADE_LIMIT = 28, 8  # открытые окна ответов ставятся лесенкой
@@ -208,7 +210,7 @@ class Controller(QObject):
         self.events.hotkey.connect(self._on_glass_hotkey)
         app.aboutToQuit.connect(self.glass.shutdown)
 
-        self._tray = electron_ui.ElectronTray(self._electron, ICON_PATH.with_suffix(".ico"))
+        self._tray = electron_ui.ElectronTray(self._electron, WINDOW_ICON)
         self._tray.double_clicked.connect(lambda: self.server.open_window())
         self._menu: QMenu | None = None
         self._tray_rebuild = QTimer(self, singleShot=True, interval=0)
@@ -221,6 +223,9 @@ class Controller(QObject):
         self._tray.show()
 
         app.aboutToQuit.connect(self._shutdown)
+        # Монитор подключили, отключили или разбудили — строка состояния возвращается на своё место
+        for signal in (app.primaryScreenChanged, app.screenAdded, app.screenRemoved):
+            signal.connect(lambda _screen: self.overlay.apply_config(self.store.get()["overlay"]))
         self.overlay.show()
         if demo:
             self._run_demo()
@@ -446,13 +451,15 @@ class Controller(QObject):
     def _on_electron_event(self, message: dict) -> None:
         if message.get("type") == "chat_ask" and isinstance(message.get("text"), str):
             self.pipeline.ask_text(message["text"])
+        elif message.get("type") == "app_quit":  # ⌘Q в окне настроек на Mac
+            self._app.quit()
 
     def _open_page_window(self, page: str, url: str) -> bool:
         """Настройки и история — в окне программы на Electron (вызывается и из потока веб-сервера)."""
         host = self._electron
         if host is None or not host.alive:
             return False
-        host.send({"type": "page", "page": page, "url": url, "icon": str(ICON_PATH.with_suffix(".ico")),
+        host.send({"type": "page", "page": page, "url": url, "icon": str(WINDOW_ICON),
                    "strings": {key: msg(f"page.{key}") for key in ("unsaved", "unsaved_detail", "leave", "stay")},
                    "style": electron_ui.style_of(self.store.get()["overlay"])})
         return True
@@ -513,7 +520,7 @@ class Controller(QObject):
             return
         section = cfg["schedule"]
         lessons = schedule.parse(section["lessons"])
-        enabled = section["enabled"] and section["autostart"]
+        enabled = section["enabled"] and section.get("autostart", False)  # на Mac этой настройки нет
 
         def run() -> None:
             try:
@@ -1132,7 +1139,7 @@ class Controller(QObject):
         self._on_status(msg("lecture.saved") + (f" {note}" if note else ""), "error" if failed else "ok")
         if self.store.get()["lecture"]["open_when_done"]:
             try:
-                os.startfile(path)
+                open_path(path)
             except OSError:
                 log.exception("Не удалось открыть конспект")
         QTimer.singleShot(10_000, self.pipeline.refresh_status)
@@ -1176,7 +1183,7 @@ class Controller(QObject):
         folder = lecture.lectures_root(self.store.get())
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            os.startfile(folder)
+            open_path(folder)
         except OSError:
             log.exception("Не удалось открыть папку конспектов")
 

@@ -63,6 +63,11 @@ class Rung:
         cfg["whisper"].update(asdict(self))
 
     @property
+    def files(self) -> str:
+        """Название файлов модели для models.py: у видеокарты Apple они свои."""
+        return models.MLX + self.model if self.device == "mlx" else self.model
+
+    @property
     def full(self) -> bool:
         """Полная роль; small — запасная: он ошибается примерно в каждом третьем слове."""
         return self.model != SMALL
@@ -75,6 +80,10 @@ def _cuda(model: str, compute_type: str) -> Rung:
     return Rung(model, "cuda", compute_type, 5)
 
 
+def _mlx(model: str) -> Rung:
+    return Rung(model, "mlx", "float16", 5)  # точность и ширина поиска для mlx-whisper не важны — как в настройках
+
+
 def _cpu(model: str) -> Rung:
     return Rung(model, "cpu", "int8", 1)
 
@@ -83,6 +92,8 @@ def _cpu(model: str) -> Rung:
 
 def fits(rung: Rung, hw: Hardware) -> bool:
     """Запустится ли ступень на видеокарте прямо сейчас: точность поддержана, свободной видеопамяти хватает."""
+    if rung.device == "mlx":
+        return hw.mlx
     if rung.device != "cuda":
         return True
     if not hw.cuda or rung.compute_type not in hw.cuda_types:
@@ -106,7 +117,7 @@ def cpu_rungs(hw: Hardware) -> list[Rung]:
 
 
 def _enough_disk(rung: Rung, hw: Hardware) -> bool:
-    need = models.to_download_mb(rung.model)
+    need = models.to_download_mb(rung.files)
     return not need or hw.disk_free_gb is None or hw.disk_free_gb * 1024 >= need + DISK_SPARE_MB
 
 
@@ -115,8 +126,8 @@ def ladder(hw: Hardware, small_only: bool = False, struggled: tuple = ()) -> lis
 
     small_only — человек выбрал запасную роль. struggled — ступени, которые на этом ПК уже не успевали.
     """
-    big = [_cuda(TURBO, p) for p in PRECISIONS]
-    little = [_cuda(SMALL, p) for p in PRECISIONS[1:]]
+    big = [_mlx(TURBO)] if hw.mlx else [_cuda(TURBO, p) for p in PRECISIONS]
+    little = [_mlx(SMALL)] if hw.mlx else [_cuda(SMALL, p) for p in PRECISIONS[1:]]
     cpu = cpu_rungs(hw)
     rungs = [r for r in big if fits(r, hw)]
     if rungs:
@@ -140,7 +151,7 @@ def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None) -> list[Run
         # Модель не влезла на видеокарту ни с какой точностью — small на ней ещё может
         small = [r for r in (_cuda(SMALL, p) for p in PRECISIONS[1:]) if fits(r, hw)] if first.model != SMALL else []
         # Скачанная модель важнее лучшей: урок уже мог начаться, и ждать 1,6 ГБ некогда
-        cpu = sorted(cpu_rungs(hw), key=lambda r: models.cached_path(r.model) is None)
+        cpu = sorted(cpu_rungs(hw), key=lambda r: models.cached_path(r.files) is None)
         plan = [first, *same]
         if first == chosen:
             plan = [r for r in plan if fits(r, hw)]
@@ -183,9 +194,10 @@ def measure(transcriber, device: str) -> Speed:
 
 
 def make_transcriber(rung: Rung, hw: Hardware, language: str):
-    from .transcriber import Transcriber
+    from .transcriber import MlxTranscriber, Transcriber
 
-    return Transcriber(models.ensure(rung.model), rung.device, rung.compute_type, language, rung.beam_size,
+    load = MlxTranscriber if rung.device == "mlx" else Transcriber
+    return load(models.ensure(rung.files), rung.device, rung.compute_type, language, rung.beam_size,
                        cpu_threads=hardware.threads(hw))
 
 
@@ -230,14 +242,14 @@ def fit(hw: Hardware, rungs: list[Rung], language: str, progress: Callable[[str,
     for rung in rungs:
         if cancelled():
             break
-        if no_cuda and rung.device == "cuda" or offline and models.to_download_mb(rung.model):
+        if no_cuda and rung.device == "cuda" or offline and models.to_download_mb(rung.files):
             continue
         attempt = Attempt(rung)
         transcriber = None
         step = "download"
         try:
             if not models.ensure_in_background(
-                    rung.model, lambda done, total: progress("download", rung, done / total if total else 0.0), cancelled):
+                    rung.files, lambda done, total: progress("download", rung, done / total if total else 0.0), cancelled):
                 break
             step = "load"
             progress("load", rung, 0.0)
@@ -337,7 +349,7 @@ def answers_possible(rung: Rung, speed: Speed | None) -> bool:
     """Успеет ли распознавание за вопросом. Без замера: видеокарта — да, процессор — только с small."""
     if speed is not None:
         return speed.answers
-    return rung.device == "cuda" or rung.model == SMALL
+    return rung.device in ("cuda", "mlx") or rung.model == SMALL
 
 
 def offer_reason(cfg: dict, hw: Hardware, setup: SetupFile) -> str:
@@ -350,6 +362,8 @@ def offer_reason(cfg: dict, hw: Hardware, setup: SetupFile) -> str:
     current = Rung.of(cfg)
     if current in setup.struggled_on(hw):
         return "slow"
+    if current.device == "mlx":
+        return "" if hw.mlx else "weak"
     if current.device == "cuda":
         return "" if hw.cuda else "no_cuda"
     if any(r.device == "cuda" for r in ladder(hw, struggled=setup.struggled_on(hw))[:1]):

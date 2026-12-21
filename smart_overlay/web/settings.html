@@ -120,8 +120,8 @@
            background: var(--sunken) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center / 15px; }
   select option { background: var(--raised); color: var(--text); }
   textarea { height: auto; min-height: 230px; padding: 10px 12px; resize: vertical;
-             font: 12.5px/1.55 "Cascadia Mono", Consolas, monospace; }
-  input.masked { font-family: Consolas, monospace; letter-spacing: 1px; -webkit-text-security: disc; }
+             font: 12.5px/1.55 "Cascadia Mono", Consolas, Menlo, monospace; }
+  input.masked { font-family: Consolas, Menlo, monospace; letter-spacing: 1px; -webkit-text-security: disc; }
 
   /* ---------- раскладка ---------- */
   .layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 24px; max-width: 1320px; margin: 0 auto;
@@ -288,7 +288,7 @@
   .row-main { flex: 1; min-width: 0; }
   .tile.row .tile-label { font-weight: 500; }
   .hotkey { flex: none; width: 150px !important; caret-color: transparent; cursor: pointer; text-align: center;
-            font-family: "Cascadia Mono", Consolas, monospace !important; font-size: 12.5px !important; }
+            font-family: "Cascadia Mono", Consolas, Menlo, monospace !important; font-size: 12.5px !important; }
   .hotkey.recording { border-color: var(--accent-2); background: rgba(139, 123, 255, .14);
                       box-shadow: 0 0 0 3px rgba(139, 123, 255, .25); }
 
@@ -404,6 +404,7 @@ const params = new URLSearchParams(location.search);
 const token = params.get("t") || "";
 const frame = params.get("frame") || "";
 const STATUS_COLORS = { ok: "var(--ok)", busy: "var(--warn)", idle: "var(--faint)", error: "var(--danger)" };
+const IS_MAC = /Mac/.test(navigator.platform);
 const KEY_NAMES = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Space: "space",
   Enter: "enter", Escape: "esc", Tab: "tab", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end",
   Insert: "insert", Delete: "delete" };
@@ -718,7 +719,7 @@ function accept(settings) {
   document.getElementById("app-title").textContent = M.settings;
   const save = document.getElementById("save"), revert = document.getElementById("revert");
   save.replaceChildren(icon("save"));
-  save.title = `${M.save} (Ctrl+S)`;
+  save.title = `${M.save} (${IS_MAC ? "⌘S" : "Ctrl+S"})`;
   save.setAttribute("aria-label", M.save);
   revert.replaceChildren(icon("undo-2"));
   revert.title = M.revert;
@@ -1678,7 +1679,8 @@ function buildHotkey(id, get, set) {
     if (!key && /^Digit\d$/.test(e.code)) key = e.code.slice(5);
     if (!key && /^F\d{1,2}$/.test(e.code)) key = e.code.toLowerCase();
     if (!key) return;  // пока нажаты только модификаторы
-    const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "win"].filter(Boolean);
+    const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift",
+                  e.metaKey && (IS_MAC ? "cmd" : "win")].filter(Boolean);
     if (!mods.length && !/^f\d+$/.test(key)) { toast(M.hotkey_need_mod); return; }
     input.value = [...mods, key].join("+");
     set(input.value);
@@ -1811,9 +1813,10 @@ async function pollStatus() {
 }
 
 document.getElementById("save").addEventListener("click", save);
+if (IS_MAC) document.getElementById("save").title = "⌘S";
 document.getElementById("revert").addEventListener("click", () => { values = clone(saved); render(); });
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && e.code === "KeyS") { e.preventDefault(); if (isDirty()) save(); }
+  if ((IS_MAC ? e.metaKey : e.ctrlKey) && e.code === "KeyS") { e.preventDefault(); if (isDirty()) save(); }
   if (e.key === "Escape" && popOwner) {
     const owner = popOwner, pinned = popPinned;
     hidePop();

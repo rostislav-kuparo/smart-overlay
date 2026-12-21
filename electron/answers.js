@@ -2,7 +2,7 @@
 
 const { BrowserWindow, Menu, clipboard, ipcMain } = require("electron");
 const {
-  send, log, toDip, toPhysical, workAreaAt, placeWindow, floatingWindow, applyStyle, easeOut,
+  send, log, toDip, toPhysical, workAreaAt, placeWindow, floatingWindow, applyStyle, easeOut, onUserMoved,
 } = require("./common");
 
 const MIN_WIDTH = 280;
@@ -108,18 +108,19 @@ function open(message) {
   windows.set(message.id, entry);
   applyStyle(win, message.style);
 
-  win.on("will-move", () => { if (!state.programmatic) state.dragging = true; });
-  win.on("will-resize", () => { if (!state.programmatic) state.dragging = true; });
-  win.on("moved", () => {
-    if (!state.dragging) return;
+  win.on("will-resize", () => { if (!state.programmatic) state.dragging = state.resizing = true; });
+  const moved = () => {
+    if (!state.dragging || state.resizing) return;
     state.dragging = false;
     const b = win.getBounds();
     state.x = b.x;
     state.y = b.y;
     const p = toPhysical({ x: b.x, y: b.y });
     send({ type: "moved", id: entry.id, x: p.x, y: p.y });
-  });
+  };
+  onUserMoved(win, { programmatic: () => state.programmatic || state.resizing, start: () => { state.dragging = true; }, done: moved });
   win.on("resized", () => {
+    state.resizing = false;
     if (!state.dragging) return;
     state.dragging = false;
     const b = win.getBounds();

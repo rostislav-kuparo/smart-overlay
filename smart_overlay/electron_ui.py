@@ -13,6 +13,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -27,8 +28,9 @@ log = logging.getLogger(__name__)
 
 ELECTRON_DIR = Path(__file__).resolve().parent.parent / "electron"
 # У установленной программы Electron — отдельная часть, общая для версий (release/run.py); из папки с git — node_modules
-ELECTRON_EXE = Path(os.environ.get("SMART_OVERLAY_ELECTRON")
-                    or ELECTRON_DIR / "node_modules" / "electron" / "dist" / "electron.exe")
+IS_MAC = sys.platform == "darwin"
+ELECTRON_EXE = Path(os.environ.get("SMART_OVERLAY_ELECTRON") or ELECTRON_DIR / "node_modules" / "electron" / "dist" / (
+    "Electron.app/Contents/MacOS/Electron" if IS_MAC else "electron.exe"))
 CONNECT_TIMEOUT_S = 20
 ANSWER_MESSAGES = {"closed", "stop", "reask", "moved", "resized"}
 STRING_KEYS = ("waiting", "timing_first", "timing_done", "stopped", "stop", "copy", "copy_menu", "select_all", "close")
@@ -43,7 +45,10 @@ def to_physical(x: int, y: int) -> tuple[int, int]:
 
     У Qt левый верхний угол каждого монитора — в физических пикселях, а внутри монитора всё делится на его
     масштаб. У Chromium логические координаты устроены иначе, поэтому с Electron обмениваемся физическими.
+    На Mac и Qt, и Chromium считают в пунктах от одного и того же угла — переводить нечего.
     """
+    if IS_MAC:
+        return x, y
     screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
     origin, ratio = screen.geometry().topLeft(), screen.devicePixelRatio()
     return round(origin.x() + (x - origin.x()) * ratio), round(origin.y() + (y - origin.y()) * ratio)
@@ -51,6 +56,8 @@ def to_physical(x: int, y: int) -> tuple[int, int]:
 
 def from_physical(x: int, y: int) -> tuple[int, int]:
     """Физические пиксели → координаты Qt (обратное к to_physical)."""
+    if IS_MAC:
+        return x, y
     for screen in QGuiApplication.screens():
         origin, ratio = screen.geometry().topLeft(), screen.devicePixelRatio()
         size = screen.geometry().size()
@@ -102,7 +109,7 @@ class ElectronHost(QObject):
         if self._alive:
             return True
         if not available():
-            log.error("Electron не установлен (%s) — запустите install.bat", ELECTRON_EXE)
+            log.error("Electron не установлен (%s) — запустите install.bat (на Mac — install.sh)", ELECTRON_EXE)
             return False
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._server.bind(("127.0.0.1", 0))
@@ -120,6 +127,10 @@ class ElectronHost(QObject):
             log.exception("Не удалось запустить Electron")
             self._server.close()
             return False
+        if IS_MAC:
+            from . import capture_macos
+
+            capture_macos.own_pids.add(self._process.pid)  # окна программы рисует он — на снимках их быть не должно
         self._alive = True
         self._stopping = False
         self._pending.clear()  # команды для прошлого процесса новому не нужны
@@ -565,7 +576,12 @@ class ElectronTray(QObject):
     def show(self) -> None:
         self._send()
 
-    def showMessage(self, title: str, text: str) -> None:  # noqa: N802 — всплывающее уведомление Windows
+    def showMessage(self, title: str, text: str) -> None:  # noqa: N802 — всплывающее уведомление
+        if IS_MAC:
+            from .macos import notify
+
+            notify(title, text)
+            return
         self._host.send({"type": "tray", "icon": self._icon, "balloon": {"title": title, "content": text}})
 
     def hide(self) -> None:

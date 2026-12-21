@@ -16,6 +16,15 @@ MODELS = {
     SMALL: ("Systran/faster-whisper-small", 486),
     "base": ("Systran/faster-whisper-base", 148),
 }
+# Те же модели для видеокарты Apple — в своём формате (Rung.files добавляет к названию «mlx:»)
+MLX = "mlx:"
+MODELS.update({MLX + name: value for name, value in {
+    TURBO: ("mlx-community/whisper-large-v3-turbo", 1614),
+    "large-v3": ("mlx-community/whisper-large-v3-mlx", 3084),
+    "medium": ("mlx-community/whisper-medium-mlx", 1525),
+    SMALL: ("mlx-community/whisper-small-mlx", 481),
+    "base": ("mlx-community/whisper-base-mlx", 144),
+}.items()})
 
 
 def size_mb(model: str) -> int:
@@ -36,6 +45,9 @@ def cached_path(model: str) -> Path | None:
         root = _repo_dir(model)
         revision = (root / "refs" / "main").read_text(encoding="utf-8").strip()
         folder = root / "snapshots" / revision
+        if model.startswith(MLX):
+            complete = (folder / "config.json").is_file() and any(folder.glob("weights.*"))
+            return folder if complete else None
         complete = (all((folder / name).is_file() for name in ("model.bin", "config.json", "tokenizer.json"))
                     and any(folder.glob("vocabulary.*")))
         return folder if complete else None
@@ -52,7 +64,8 @@ def downloaded_mb(model: str) -> float:
     total = 0
     for path in _repo_dir(model).rglob("*"):
         try:
-            total += path.lstat().st_size  # сама ссылка, а не то, на что она указывает: иначе посчитали бы дважды
+            if path.is_symlink() or not path.is_dir():  # у папок на Mac тоже есть размер
+                total += path.lstat().st_size  # сама ссылка, а не то, на что она указывает: иначе посчитали бы дважды
         except OSError:
             continue
     return total / 2**20
@@ -63,10 +76,15 @@ def ensure(model: str) -> str:
     if model not in MODELS:
         return model
     if (folder := cached_path(model)) is None:
-        from faster_whisper import download_model
-
         log.info("Скачиваю модель %s (%d МБ)…", model, size_mb(model))
-        folder = download_model(MODELS[model][0])
+        if model.startswith(MLX):
+            from huggingface_hub import snapshot_download
+
+            folder = snapshot_download(MODELS[model][0])
+        else:
+            from faster_whisper import download_model
+
+            folder = download_model(MODELS[model][0])
     return str(folder)
 
 

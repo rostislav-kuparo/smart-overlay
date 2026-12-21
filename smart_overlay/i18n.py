@@ -4,6 +4,8 @@
 а язык ответа задаётся отдельной настройкой.
 """
 
+import re
+import sys
 from typing import NamedTuple
 
 
@@ -14,6 +16,24 @@ class T(NamedTuple):
 
 
 INTERFACE_LANGUAGES = (("ru", "Русский"), ("uk", "Українська"), ("en", "English"))
+
+# На Mac те же тексты другими словами: вместо трея — строка меню, вместо ПК — Mac, другие названия клавиш.
+MAC_TERMS = {
+    "ru": (
+        ("меню в трее", "меню значка"), ("в трее", "в строке меню"), ("этом ПК", "этом Mac"),
+        ("Ctrl, Alt, Shift или Win", "⌃ Control, ⌥ Option, ⇧ Shift или ⌘ Command"),
+    ),
+    "uk": (
+        ("меню в треї", "меню значка"), ("у треї", "у рядку меню"), ("в треї", "у рядку меню"), ("цьому ПК", "цьому Mac"),
+        ("Ctrl, Alt, Shift або Win", "⌃ Control, ⌥ Option, ⇧ Shift або ⌘ Command"),
+    ),
+    "en": (
+        ("tray icon", "menu bar icon"), ("tray menu", "menu bar"), ("the tray", "the menu bar"), ("this PC", "this Mac"),
+        ("Ctrl, Alt, Shift or Win", "⌃ Control, ⌥ Option, ⇧ Shift or ⌘ Command"),
+    ),
+}
+
+_PC = re.compile(r"\b(ПК|PCs?)\b")
 
 _language = "ru"
 
@@ -28,7 +48,14 @@ def get_language() -> str:
 
 
 def tr(text: T | str) -> str:
-    return getattr(text, _language) if isinstance(text, T) else text
+    if not isinstance(text, T):
+        return text
+    result = getattr(text, _language)
+    if sys.platform == "darwin":
+        for old, new in MAC_TERMS[_language]:
+            result = result.replace(old, new)
+        result = _PC.sub(lambda found: "Macs" if found[0] == "PCs" else "Mac", result)
+    return result
 
 
 def msg(name: str, /, **kwargs) -> str:
@@ -62,6 +89,14 @@ MESSAGES: dict[str, T] = {
                                "Whisper failed to start: {error}"),
     "status.no_audio": T("Нет доступа к звуку: {error}", "Немає доступу до звуку: {error}",
                          "Can't capture audio: {error}"),
+    "error.screen_permission": T(
+        "разрешите Smart Overlay запись экрана и системного звука (Системные настройки → Конфиденциальность "
+        "и безопасность) и перезапустите программу",
+        "дозвольте Smart Overlay запис екрана й системного звуку (Системні параметри → Приватність і безпека) "
+        "і перезапустіть програму",
+        "allow Smart Overlay to record the screen and system audio (System Settings → Privacy & Security), "
+        "then restart the app",
+    ),
     "status.listening": T("Слушаю", "Слухаю", "Listening"),
     "status.listening_manual": T("Слушаю — отвечаю только по команде", "Слухаю — відповідаю лише за командою",
                                  "Listening — answering on demand only"),
@@ -488,6 +523,8 @@ MESSAGES: dict[str, T] = {
     "schedule.join_failed": T("Не нашла кнопку «Присоединиться» — зайдите сами, конспект уже пишется",
                               "Не знайшла кнопку «Приєднатися» — зайдіть самі, конспект уже пишеться",
                               "Couldn't find the Join button — please join yourself, the notes are already recording"),
+    "schedule.join_yourself": T("Урок начинается — присоединитесь к встрече в Teams", "Урок починається — приєднайтеся до зустрічі в Teams",
+                                "The lesson is starting — join the meeting in Teams"),
     "schedule.joined": T("Вошла на урок: микрофон и камера выключены", "Увійшла на урок: мікрофон і камера вимкнені",
                          "Joined the lesson: microphone and camera are off"),
     "schedule.join_error": T("Не удалось войти: {error}. Зайдите сами", "Не вдалося увійти: {error}. Зайдіть самі",
@@ -838,6 +875,8 @@ MESSAGES: dict[str, T] = {
     "setup.role_receive_text": T("Ничего не записывает. Конспекты приходят в группу Telegram от других участников.",
                                  "Нічого не записує. Конспекти приходять у групу Telegram від інших учасників.",
                                  "Records nothing. Notes come to the Telegram group from other members."),
+    "setup.apple_gpu": T("Apple, распознаёт речь", "Apple, розпізнає мовлення", "Apple, runs speech recognition"),
+    "setup.why_mlx": T("Подойдёт {rung}.", "Підійде {rung}.", "{rung} fits."),
     "setup.why_gpu": T("Подойдёт {rung}: видеопамяти хватает.", "Підійде {rung}: відеопам'яті вистачає.",
                        "{rung} fits: there is enough video memory."),
     "setup.why_gpu_tight": T("Подойдёт {rung}: свободной видеопамяти немного, поэтому точность экономная. "
@@ -938,3 +977,16 @@ MESSAGES: dict[str, T] = {
     "web.su_tg_later": T("Можно и позже — в настройках.", "Можна й пізніше — у налаштуваннях.", "You can do it later in the settings."),
     "web.su_sending": T("Новые лекции отправляются в группу.", "Нові лекції надсилаються в групу.", "New lectures are sent to the group."),
 }
+
+# Там, где на Mac по-другому не только слова
+if sys.platform == "darwin":
+    MESSAGES.update({
+        "error.no_electron": T(
+            "Не найден Electron — без него программа не может показать свои окна.\n\nСнова запустите install.sh в папке программы.",
+            "Не знайдено Electron — без нього програма не може показати свої вікна.\n\nЗнову запустіть install.sh у теці програми.",
+            "Electron wasn't found, and the app can't show its windows without it.\n\nRun install.sh in the app folder again."),
+        "setup.no_nvidia": T("для распознавания не подходит", "для розпізнавання не підходить", "can't run speech recognition"),
+        "setup.cannot_full": T("Нужен Mac с Apple Silicon или процессор от 6 ядер и 12 ГБ памяти.",
+                               "Потрібен Mac з Apple Silicon або процесор від 6 ядер і 12 ГБ пам'яті.",
+                               "Needs a Mac with Apple Silicon, or a CPU with 6+ cores and 12 GB of memory."),
+    })

@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "smart-overlay"
 version = "0.2.0"
-description = "Слушает звук ПК, распознаёт вопросы на GPU и показывает ответы ИИ (Gemini или Claude) поверх экрана"
+description = "Слушает звук компьютера, распознаёт вопросы на GPU и показывает ответы ИИ (Gemini или Claude) поверх экрана"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "faster-whisper>=1.2",
-    "PyAudioWPatch",
-    "soxr",
+    "PyAudioWPatch; sys_platform == 'win32'",
+    "soxr; sys_platform == 'win32'",
     "mss",
     "Pillow",
     "google-genai",
@@ -20,6 +20,19 @@ dependencies = [
     "httpx",
     "PySide6-Essentials",
     "numpy",
+    "pyobjc-framework-Cocoa; sys_platform == 'darwin'",
+    "pyobjc-framework-CoreMedia; sys_platform == 'darwin'",
+    "pyobjc-framework-libdispatch; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz; sys_platform == 'darwin'",
+    "pyobjc-framework-ScreenCaptureKit; sys_platform == 'darwin'",
+    # Зависимости mlx-whisper, кроме torch. Сам mlx-whisper ставит install.sh — см. комментарий там.
+    "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "huggingface_hub; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "more-itertools; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "numba; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "scipy; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "tiktoken; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "tqdm; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [project.optional-dependencies]

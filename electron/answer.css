@@ -172,7 +172,7 @@ body.has-text #skeleton, body.done #skeleton { display: none; }
 #answer > div:first-child > :first-child { margin-top: 0; }
 
 #answer code {
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: "Cascadia Mono", Consolas, Menlo, monospace;
   font-size: 0.9em;
   background: rgba(255, 255, 255, 0.07);
   border-radius: 5px;

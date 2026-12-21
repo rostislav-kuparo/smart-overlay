@@ -6,35 +6,37 @@
 
 import ctypes
 import logging
+import sys
 from ctypes import wintypes
 
 from .i18n import MESSAGES
 
 log = logging.getLogger(__name__)
 
-# Свои экземпляры библиотек: типы аргументов, заданные здесь, не влияют на вызовы из других модулей
-user32 = ctypes.WinDLL("user32")
-kernel32 = ctypes.WinDLL("kernel32")
-_HWND = wintypes.HWND
-for name, args in {
-    "GetWindowTextLengthW": [_HWND], "GetWindowTextW": [_HWND, wintypes.LPWSTR, ctypes.c_int],
-    "GetWindowThreadProcessId": [_HWND, ctypes.POINTER(wintypes.DWORD)], "IsWindowVisible": [_HWND],
-    "IsIconic": [_HWND], "ShowWindow": [_HWND, ctypes.c_int], "SetForegroundWindow": [_HWND],
-    "SetWindowPos": [_HWND, _HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT],
-    "PostMessageW": [_HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
-}.items():
-    getattr(user32, name).argtypes = args
-user32.GetForegroundWindow.restype = _HWND
-kernel32.OpenProcess.restype = wintypes.HANDLE
-kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                                ctypes.POINTER(wintypes.DWORD)]
-kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+if sys.platform == "win32":
+    # Свои экземпляры библиотек: типы аргументов, заданные здесь, не влияют на вызовы из других модулей
+    user32 = ctypes.WinDLL("user32")
+    kernel32 = ctypes.WinDLL("kernel32")
+    _HWND = wintypes.HWND
+    for name, args in {
+        "GetWindowTextLengthW": [_HWND], "GetWindowTextW": [_HWND, wintypes.LPWSTR, ctypes.c_int],
+        "GetWindowThreadProcessId": [_HWND, ctypes.POINTER(wintypes.DWORD)], "IsWindowVisible": [_HWND],
+        "IsIconic": [_HWND], "ShowWindow": [_HWND, ctypes.c_int], "SetForegroundWindow": [_HWND],
+        "SetWindowPos": [_HWND, _HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT],
+        "PostMessageW": [_HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
+    }.items():
+        getattr(user32, name).argtypes = args
+    user32.GetForegroundWindow.restype = _HWND
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 SW_RESTORE = 9
 WM_CLOSE = 0x0010
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 SWP_NOMOVE, SWP_NOSIZE = 0x0002, 0x0001
-_ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 PREFIX = "Smart Overlay"  # так страница называется, пока не загрузилась
 SETTINGS_TITLES = tuple(MESSAGES["web.title"])
@@ -65,6 +67,8 @@ def _process_path(hwnd: int) -> str:
 
 def find(titles: tuple[str, ...] | None = None) -> list[int]:
     """Видимые окна Edge с нашей страницей: с одним из заголовков titles или (None) любые «Smart Overlay…»."""
+    if sys.platform != "win32":  # запасной браузер на Mac закрывает settings_server.stop()
+        return []
     found: list[int] = []
 
     def visit(hwnd, _):

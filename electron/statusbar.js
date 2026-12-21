@@ -3,7 +3,7 @@
 // Окно не забирает фокус, пока не открыто поле вопроса.
 
 const { ipcMain, screen } = require("electron");
-const { send, toDip, toPhysical, rectToPhysical, placeWindow, floatingWindow, applyStyle, easeOut } = require("./common");
+const { send, toDip, toPhysical, rectToPhysical, placeWindow, floatingWindow, applyStyle, easeOut, onUserMoved, MAC } = require("./common");
 
 let win = null;
 let state = {};
@@ -22,20 +22,20 @@ const BLUR_GRACE_MS = 400; // сразу после показа Windows ино�
 function ensureWindow() {
   if (win && !win.isDestroyed()) return win;
   win = floatingWindow("status.html", { resizable: false, width: size.width, height: size.height });
-  win.on("will-move", () => { if (!programmatic) dragging = true; });
   win.on("blur", () => {
     if (win.isFocusable() && Date.now() - questionShownAt > BLUR_GRACE_MS) {
       win.webContents.send("ui", { type: "question", action: "close" });
     }
   });
-  win.on("moved", () => {
+  const moved = () => {
     if (!dragging) return;
     dragging = false;
     const b = win.getBounds();
     const p = toPhysical({ x: b.x, y: b.y });
     send({ type: "status_moved", x: p.x, y: p.y });
     reportBounds();
-  });
+  };
+  onUserMoved(win, { programmatic: () => programmatic, start: () => { dragging = true; }, done: moved });
   win.webContents.once("did-finish-load", () => {
     win.webContents.send("ui", { type: "state", state });
     place();
@@ -195,6 +195,7 @@ function setup() {
       questionOpen = false;
       setFocusable(false);
       win.blur();
+      if (MAC && visible) win.showInactive(); // blur на Mac убирает окно с экрана, чтобы вернуть клавиатуру программе
     }
   });
   screen.on("display-metrics-changed", place);

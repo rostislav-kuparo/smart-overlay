@@ -1,9 +1,9 @@
 // «Письмо на стекле»: прозрачное окно во весь монитор, клики проходят насквозь, на снимки не попадает.
-// Метки (точка + короткий ответ) приходят из Python в физических пикселях рабочего стола.
+// Метки (точка + короткий ответ) приходят из Python в физических пикселях рабочего стола, на Mac — в пунктах.
 
 const { BrowserWindow, screen } = require("electron");
 const path = require("path");
-const { toDip, placeWindow, log } = require("./common");
+const { MAC, floatEverywhere, toDip, placeWindow, log } = require("./common");
 
 let win = null;
 let pending = null;
@@ -20,9 +20,10 @@ function ensureWindow() {
     focusable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
+    ...(MAC ? { type: "panel", enableLargerThanScreen: true } : {}), // иначе macOS не пустит окно под строку меню
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true },
   });
-  win.setAlwaysOnTop(true, "screen-saver");
+  floatEverywhere(win);
   win.setIgnoreMouseEvents(true);
   win.loadFile(path.join(__dirname, "glass.html")).catch((error) => log(`окно стекла: ${error.message}`));
   win.webContents.once("did-finish-load", () => {
@@ -49,7 +50,7 @@ function show(message) {
   // На пиксель ниже монитора: окно ровно во весь экран Windows считает полноэкранной программой
   placeWindow(w, { ...display.bounds, height: display.bounds.height - 1 });
   w.setContentProtection(!message.capturable);
-  w.webContents.send("ui", { ...message, scale: display.scaleFactor });
+  w.webContents.send("ui", { ...message, scale: MAC ? 1 : display.scaleFactor });
   w.showInactive();
 }
 

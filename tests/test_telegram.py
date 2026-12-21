@@ -2,6 +2,7 @@
 
 import io
 import json
+import sys
 import re
 import time
 from types import SimpleNamespace
@@ -290,6 +291,10 @@ def test_waits_for_the_journal_to_close(world):
     with (folder / "events.jsonl").open("a", encoding="utf-8") as f:  # ещё пишут
         f.write('{"type": "stop", "t": 9, "reason": "user"}\n')
         f.flush()
+        if sys.platform == "darwin":  # на Mac «ещё пишут» — это блокировка, её ставит LectureRecorder
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX)
         assert world.step(10)["state"] == "recording"
     assert world.step(10)["state"] == "watching"
 

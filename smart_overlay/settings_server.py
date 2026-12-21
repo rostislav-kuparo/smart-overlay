@@ -1,4 +1,4 @@
-"""Локальный веб-сервер окон настроек и истории и запуск этих окон (Edge в режиме приложения).
+"""Локальный веб-сервер окон настроек и истории и запуск этих окон (браузер на Chromium в режиме приложения).
 
 Сервер слушает только 127.0.0.1 на случайном порту. Каждый запрос проверяется по токену, а заголовок Host —
 по адресу сервера: так сторонние сайты в браузере не смогут ни прочитать, ни изменить настройки и историю.
@@ -13,6 +13,7 @@ import logging
 import os
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -47,6 +48,7 @@ HISTORY_PAGE_SIZE = 50
 WINDOW_LOADING_S = 15
 WINDOW_TITLED_S = 2  # после загрузки страница ставит свой заголовок — даём на это пару секунд
 MAX_BODY_BYTES = MAX_FILE_BYTES * 2  # файл приходит в base64 внутри JSON
+MAC_BROWSERS = ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Vivaldi")  # умеют режим --app
 
 
 class _Rejected(Exception):
@@ -55,7 +57,13 @@ class _Rejected(Exception):
         self.errors = errors
 
 
-def _find_edge() -> str | None:
+def _find_browser() -> str | None:
+    if sys.platform == "darwin":
+        for name in MAC_BROWSERS:
+            for base in (Path("/Applications"), Path.home() / "Applications"):
+                if (path := base / f"{name}.app" / "Contents" / "MacOS" / name).exists():
+                    return str(path)
+        return None
     for env in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
         base = os.environ.get(env)
         if base and (path := Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe").exists():
@@ -64,14 +72,18 @@ def _find_edge() -> str | None:
 
 
 def open_app_window(url: str) -> None:
-    """Открывает страницу отдельным окном без адресной строки; без Edge — в браузере по умолчанию."""
-    edge = _find_edge()
-    if edge is None:
+    """Открывает страницу отдельным окном без адресной строки; без подходящего браузера — в браузере по умолчанию."""
+    browser = _find_browser()
+    if browser is None:
         webbrowser.open(url)
         return
+    if sys.platform == "win32":
+        hidden = {"creationflags": subprocess.CREATE_NO_WINDOW}
+    else:
+        hidden = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     subprocess.Popen(
         [
-            edge,
+            browser,
             f"--app={url}",
             "--window-size=1000,920",
             f"--user-data-dir={LOCAL_DIR / 'webui'}",
@@ -79,7 +91,7 @@ def open_app_window(url: str) -> None:
             "--no-default-browser-check",
             "--disable-features=Translate",
         ],
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        **hidden,
     )
 
 
@@ -131,6 +143,10 @@ class SettingsServer:
     def stop(self) -> None:
         self._httpd.shutdown()
         self._httpd.server_close()
+        if sys.platform == "darwin":
+            # На Mac браузер не закрывается вместе с последним окном, и его значок остался бы в Dock.
+            # Закрываем только копию с отдельным профилем окна настроек, браузера пользователя это не касается.
+            subprocess.run(["pkill", "-f", f"user-data-dir={LOCAL_DIR / 'webui'}"], check=False)
 
     def open_window(self, page: str = "/") -> None:
         """Открывает окно настроек или истории. Если оно уже открыто — разворачивает и поднимает его."""
@@ -332,7 +348,7 @@ class SettingsServer:
         return (200 if done else 404), {"ok": done}
 
     def set_hotkeys(self, body: dict) -> tuple[int, dict]:
-        # Пока пользователь записывает сочетание, наши глобальные клавиши отключены — иначе Windows
+        # Пока пользователь записывает сочетание, наши глобальные клавиши отключены — иначе система
         # отдаст нажатие программе, а не странице настроек.
         self._set_hotkeys_enabled(bool(body.get("enabled", True)))
         return 200, {"ok": True}

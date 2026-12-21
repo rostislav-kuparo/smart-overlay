@@ -6,7 +6,7 @@
 //
 // Запуск без Python, чтобы посмотреть окна: npx electron . --demo
 
-const { app } = require("electron");
+const { app, Menu } = require("electron");
 const net = require("net");
 const answers = require("./answers");
 const statusbar = require("./statusbar");
@@ -14,7 +14,7 @@ const subject = require("./subject");
 const pages = require("./pages");
 const tray = require("./tray");
 const glass = require("./glass");
-const { setSender, log } = require("./common");
+const { MAC, send, setSender, log } = require("./common");
 
 const arg = (name) => {
   const prefix = `--${name}=`;
@@ -28,6 +28,18 @@ const DEMO = process.argv.includes("--demo");
 app.commandLine.appendSwitch("disable-renderer-backgrounding"); // скрытое запасное окно не «засыпает»
 app.commandLine.appendSwitch("force-color-profile", "srgb");
 app.setAppUserModelId("SmartOverlay");
+if (MAC) app.setActivationPolicy("accessory"); // в Dock — только значок самой Smart Overlay.app
+
+// На Mac ⌘C, ⌘V и остальные работают в полях, только если есть в меню программы. ⌘Q закрывает всю программу через Python:
+// если выйдет один Electron, Python решит, что он упал, и запустит его снова.
+function macMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: "Smart Overlay", submenu: [
+      { label: "Quit Smart Overlay", accelerator: "Cmd+Q", click: () => (DEMO ? app.quit() : send({ type: "app_quit" })) }] },
+    { role: "editMenu" },
+    { label: "Window", submenu: [{ role: "minimize" }, { role: "close" }] },
+  ]));
+}
 
 let link = null; // соединение с Python
 
@@ -90,6 +102,7 @@ app.on("before-quit", () => tray.destroy());
 app.on("window-all-closed", () => { if (DEMO) app.quit(); });
 
 app.whenReady().then(() => {
+  if (MAC) macMenu();
   answers.setup();
   statusbar.setup();
   subject.setup();

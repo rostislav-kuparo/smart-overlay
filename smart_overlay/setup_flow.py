@@ -6,6 +6,7 @@
 """
 
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import replace
@@ -30,6 +31,10 @@ CHOOSE, RUNNING, DONE, PROPOSED, FAILED = "choose", "running", "done", "proposed
 def windows_language() -> str:
     """На каком языке говорить при первом запуске: язык интерфейса Windows, а если он другой — язык региона (английская
     Windows с украинскими датами и числами — обычное дело)."""
+    if sys.platform == "darwin":
+        from .macos import system_language
+
+        return system_language()
     known = {0x22: "uk", 0x19: "ru"}
     try:
         import ctypes
@@ -51,7 +56,7 @@ def size(mb: float) -> str:
 
 
 def rung_name(rung: Rung) -> str:
-    where = msg("setup.on_gpu") if rung.device == "cuda" else msg("setup.on_cpu")
+    where = msg("setup.on_gpu") if rung.device in ("cuda", "mlx") else msg("setup.on_cpu")
     return f"{rung.model} · {where} · {rung.compute_type}"
 
 
@@ -282,7 +287,9 @@ class SetupFlow(QObject):
     @staticmethod
     def _hardware_lines(hw: Hardware) -> list[dict]:
         unknown = msg("setup.unknown")
-        if hw.cuda:
+        if hw.mlx:
+            gpu = msg("setup.apple_gpu")
+        elif hw.cuda:
             free, total = hw.vram_free_mb, hw.vram_total_mb
             gpu = hw.gpu + (", " + msg("setup.vram", free=number(free / 1024), total=number(total / 1024))
                             if free is not None and total else "")
@@ -313,20 +320,22 @@ class SetupFlow(QObject):
             if rung is not None:
                 why = "small" if role == BACKUP and best.full else self._why(rung, hw)
                 lines.append(msg(f"setup.why_{why}", rung=rung_name(rung)))
-                mb = models.to_download_mb(rung.model)
+                mb = models.to_download_mb(rung.files)
                 lines.append(msg("setup.download", size=size(mb)) if mb else msg("setup.no_download"))
                 if rung.device == "cpu":
                     lines.append(msg("answers.blocked_recording"))
             elif not enabled:
                 lines.append(msg(f"setup.cannot_{self._cannot(role, hw)}"))
             roles.append({"id": role, "title": msg(f"setup.role_{role}"), "text": lines, "enabled": enabled,
-                          "download": rung is not None and models.to_download_mb(rung.model) > 0, "recommended": role == recommended})
+                          "download": rung is not None and models.to_download_mb(rung.files) > 0, "recommended": role == recommended})
         return roles
 
     @staticmethod
     def _why(rung: Rung, hw: Hardware) -> str:
         if rung.device == "cpu":
             return "cpu_full" if rung.full else "cpu_small"
+        if rung.device == "mlx":
+            return "mlx" if rung.full else "gpu_small"
         if not rung.full:
             return "gpu_small"
         return "gpu_tight" if rung.compute_type != "float16" and "float16" in hw.cuda_types else "gpu"
@@ -341,7 +350,7 @@ class SetupFlow(QObject):
 
     def _progress_view(self) -> dict:
         step, rung, part = (self._progress.get(key) for key in ("step", "rung", "part"))
-        total = models.size_mb(rung.model) if rung else 0
+        total = models.size_mb(rung.files) if rung else 0
         text = msg(f"setup.step_{step}", model=rung.model if rung else "", done=size(total * part), total=size(total))
         return {"text": text, "rung": rung_name(rung) if rung else "",
                 "percent": round(part * 100) if step == "download" else None}
@@ -371,6 +380,6 @@ class SetupFlow(QObject):
             text.append(msg("answers.blocked_slow"))
         elif rung.device == "cpu":
             text.append(msg("answers.blocked_recording"))
-        if self.phase == DONE and (mb := models.to_download_mb(rung.model)):
+        if self.phase == DONE and (mb := models.to_download_mb(rung.files)):
             text.append(msg("setup.will_download", size=size(mb)))
         return {"title": rung_name(rung), "text": text}

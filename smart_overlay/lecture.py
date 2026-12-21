@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -30,6 +31,8 @@ from . import __version__
 from .screenshot import _MSS
 
 log = logging.getLogger(__name__)
+
+IS_MAC = sys.platform == "darwin"
 
 JOURNAL = "events.jsonl"
 SCHEMA = 2
@@ -63,6 +66,8 @@ def is_share(origin: str) -> bool:
 
 def documents_dir() -> Path:
     """Папка «Документы» — с учётом переноса в OneDrive или на другой диск."""
+    if IS_MAC:
+        return Path.home() / "Documents"
     folder_id = ctypes.create_string_buffer(bytes.fromhex("D09AD3FD8F23AF46ADB46C85480369C7"), 16)  # FOLDERID_Documents
     path = ctypes.c_wchar_p()
     try:
@@ -268,6 +273,10 @@ def _process_name(pid: int) -> str:
 
 
 def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    if IS_MAC:
+        from .capture_macos import teams_windows
+
+        return next((rect for number, _title, rect, _shown in teams_windows() if number == hwnd), None)
     rect = _Rect()
     # Границы без невидимой рамки-тени (DWMWA_EXTENDED_FRAME_BOUNDS); если не вышло — обычные
     if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
@@ -285,6 +294,14 @@ class _BitmapInfo(ctypes.Structure):
 
 def capture_window(hwnd: int) -> Image.Image | None:
     """Снимок окна целиком, даже если его перекрывают другие окна (PrintWindow с PW_RENDERFULLCONTENT)."""
+    if IS_MAC:
+        from . import capture_macos
+
+        try:
+            return capture_macos.capture_window(hwnd)
+        except (OSError, RuntimeError):
+            log.debug("Снимок окна не удался", exc_info=True)
+            return None
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
     outer = _Rect()
     if not user32.GetWindowRect(hwnd, ctypes.byref(outer)):
@@ -350,7 +367,10 @@ def find_meeting_window() -> tuple[int | None, bool]:
     """Окно встречи Teams (самое большое, если их несколько) и свёрнута ли встреча, когда окна нет.
 
     Компактное окошко, которое Teams показывает при свёрнутой встрече, слишком мало для слайдов — его пропускаем.
+    На Mac «свёрнута» — это и окно на другом рабочем столе.
     """
+    if IS_MAC:
+        return _find_meeting_window_mac()
     user32 = ctypes.windll.user32
     found: list[tuple[int, int]] = []
     minimized = False
@@ -381,6 +401,21 @@ def find_meeting_window() -> tuple[int | None, bool]:
     return (max(found)[1], False) if found else (None, minimized)
 
 
+def _find_meeting_window_mac() -> tuple[int | None, bool]:
+    from .capture_macos import teams_windows
+
+    found, hidden = [], False
+    for number, title, (left, top, right, bottom), shown in teams_windows():
+        big = right - left >= MIN_WINDOW_SIDE and bottom - top >= MIN_WINDOW_SIDE
+        if not is_meeting_title(title) or not big:
+            continue
+        if shown:
+            found.append(((right - left) * (bottom - top), number))
+        else:
+            hidden = True
+    return (max(found)[1], False) if found else (None, hidden)
+
+
 def grab(cfg: dict) -> Shot:
     """Снимок того, что показывают: окно встречи Teams (если выбрано в настройках), без встречи — монитор.
 
@@ -407,7 +442,11 @@ def grab(cfg: dict) -> Shot:
             monitors = sct.monitors
             index = cfg["screenshot"]["monitor"]
             region = monitors[index if 0 <= index < len(monitors) else 1]
-        shot = sct.grab(region)
+        shot = None if IS_MAC else sct.grab(region)
+    if shot is None:
+        from .capture_macos import grab_area
+
+        return Shot(grab_area(region, SLIDE_MAX_SIDE, True), MONITOR)
     return Shot(Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX"), MONITOR)
 
 
@@ -449,6 +488,10 @@ class LectureRecorder:
         self._lock = threading.Lock()
         self._mark_lock = threading.Lock()
         self._journal = (self.folder / JOURNAL).open("a", encoding="utf-8")
+        if IS_MAC:
+            import fcntl
+
+            fcntl.flock(self._journal, fcntl.LOCK_EX | fcntl.LOCK_NB)  # «ещё пишется» — см. _in_use
         self._stop = threading.Event()
         self._started = time.monotonic()
         self._cut: float | None = None  # когда нажали «Стоп»
@@ -674,7 +717,17 @@ def is_closed(folder: Path) -> bool:
 
 
 def _in_use(journal: Path) -> bool:
-    """Журнал сейчас открыт на запись (идёт урок — в этой программе или в другой): Windows не даёт его переименовать."""
+    """Журнал сейчас открыт на запись (идёт урок — в этой программе или в другой): Windows не даёт его переименовать,
+    а на Mac на нём блокировка (LectureRecorder ставит её сам, система снимает, даже если программа упала)."""
+    if IS_MAC:
+        import fcntl
+
+        try:
+            with journal.open("rb") as file:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        return False
     try:
         os.rename(journal, journal)
         return False
@@ -834,6 +887,11 @@ class MeetingGrabber:
 
 def meeting_name() -> str:
     """Название идущей встречи Teams из заголовка её окна («Екологія (лекція)»), даже свёрнутой; "" — встречи нет."""
+    if IS_MAC:
+        from .capture_macos import teams_windows
+
+        titles = (title for _number, title, _rect, _shown in teams_windows() if is_meeting_title(title))
+        return next((name for name in map(meeting_name_from_title, titles) if name), "")
     user32 = ctypes.windll.user32
     names: list[str] = []
 

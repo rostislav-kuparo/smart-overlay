@@ -11,10 +11,13 @@ import os
 import signal
 import sys
 import threading
+import time
 import urllib.request
 from logging.handlers import RotatingFileHandler
 
 from .config import APP_DIR, INSTANCE_PATH, LOG_PATH
+
+STARTING_INSTANCE_WAIT_S = 30
 
 
 def running_instance() -> dict | None:
@@ -44,6 +47,28 @@ def signal_running_instance(open_settings: bool = True) -> bool:
             return response.status == 200
     except Exception:
         return False
+
+
+def _wait_for_starting_instance():
+    """Не даёт запустить вторую копию, пока первая ещё загружается и не может принять просьбу открыть настройки.
+
+    На Mac это обычное дело: щелчок по значку в Dock во время запуска. Возвращает блокировку, которую нужно держать
+    до выхода (система снимет её сама, даже если программа упадёт), или None, если работает другая копия.
+    """
+    import fcntl
+
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    lock = (APP_DIR / "instance.lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        for _ in range(STARTING_INSTANCE_WAIT_S):
+            time.sleep(1)
+            if signal_running_instance():
+                break
+        return None
+    return lock
 
 
 def _setup_logging() -> None:
@@ -83,12 +108,20 @@ def main() -> None:
     if not args.demo and signal_running_instance(open_settings=not args.background):
         logging.info("Smart Overlay уже запущен" + ("" if args.background else " — открываю настройки"))
         return
+    if sys.platform == "darwin" and not args.demo:
+        instance_lock = _wait_for_starting_instance()  # noqa: F841 — держим до выхода
+        if instance_lock is None:
+            logging.info("Smart Overlay уже запускается — открываю настройки")
+            return
 
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from .app import ICON_PATH, Controller
+
+    if sys.platform == "darwin":
+        os.environ["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"  # иначе в Dock мелькнёт значок самого Python
 
     def log_unhandled(kind, value, trace) -> None:
         logging.getLogger(__name__).critical("Необработанная ошибка", exc_info=(kind, value, trace))
@@ -100,12 +133,19 @@ def main() -> None:
     app.setApplicationName("Smart Overlay")
     app.setWindowIcon(QIcon(str(ICON_PATH)))
     app.setQuitOnLastWindowClosed(False)
+    if sys.platform == "darwin":
+        from .macos import prepare_application
+
+        prepare_application()
     controller = Controller(app, open_settings=args.settings, demo=args.demo, background=args.background)  # noqa: F841 — живёт до выхода
 
     # Qt не отдаёт управление Python, пока ждёт событий, — таймер даёт шанс обработать Ctrl+C в консоли.
     signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())  # так Smart Overlay.app просит программу закрыться
     keepalive = QTimer()
-    keepalive.timeout.connect(lambda: None)
+    # Заодно на Mac: если Smart Overlay.app закрыли принудительно, не остаёмся работать в фоне без значка.
+    parent = os.getppid()
+    keepalive.timeout.connect(lambda: sys.platform == "darwin" and os.getppid() != parent and app.quit())
     keepalive.start(200)
 
     code = app.exec()

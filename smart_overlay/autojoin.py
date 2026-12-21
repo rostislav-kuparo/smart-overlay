@@ -5,7 +5,7 @@
 """
 
 import logging
-import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import lecture, schedule, teams_ui
 from .i18n import msg
+from .system import open_path
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +89,10 @@ class LessonAutomation(QObject):
             if not occurrence.lesson.link:
                 self.notify.emit(name, msg("schedule.no_link"))
                 return
-            os.startfile(schedule.meeting_uri(occurrence.lesson.link))
+            open_path(schedule.meeting_uri(occurrence.lesson.link))
+            if sys.platform == "darwin":  # нажимать кнопки в Teams программа умеет только на Windows (teams_ui.py)
+                self.notify.emit(name, msg("schedule.join_yourself"))
+                return
             if not self._press_join():
                 self.notify.emit(name, msg("schedule.join_failed"))
                 return
@@ -146,7 +150,7 @@ class LessonAutomation(QObject):
         if not present:
             self._finish()
         elif silent or overtime:
-            if cfg["leave"]:
+            if cfg.get("leave"):  # на Mac этой настройки нет
                 self._busy.set()
                 threading.Thread(target=self._leave, name="teams-leave", daemon=True).start()
             self._finish()

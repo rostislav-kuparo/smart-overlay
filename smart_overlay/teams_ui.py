@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 
 from . import lecture
@@ -115,6 +116,8 @@ def _powershell(script: str) -> str:
 
 def share_bounds(hwnd: int) -> tuple[tuple[float, float, float, float], bool] | None:
     """Область демонстрации в окне встречи: (доли окна x0, y0, x1, y1; точно ли это сам слайд). None — не показывают."""
+    if sys.platform != "win32":  # на Mac Teams этого не сообщает — слайдом остаётся окно целиком
+        return None
     script = _SHARE_SCRIPT.replace("__HANDLE__", str(int(hwnd))).replace("__PATTERN__", SHARE_PATTERN)
     text = _powershell(script)
     return pick_share(json.loads(text)) if text else None
