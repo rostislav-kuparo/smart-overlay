@@ -19,7 +19,7 @@ from difflib import SequenceMatcher
 
 from PySide6.QtCore import QObject, Signal
 
-from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
+from .audio import SAMPLE_RATE, LoopbackCapture, PhraseSegmenter, SileroVAD
 from .config import active_preset
 from .detector import looks_like_question
 from .gemini_client import GeminiClient
@@ -184,7 +184,7 @@ class Pipeline:
     def _run_audio(self) -> None:
         a = self._cfg["audio"]
         try:
-            capture = LoopbackCapture(a["device"])
+            capture = LoopbackCapture(a.get("device", ""), SAMPLE_RATE)  # на macOS устройство не выбирается
             segmenter = PhraseSegmenter(
                 SileroVAD(), a["vad_threshold"], a["min_silence_ms"], a["min_speech_ms"], a["max_phrase_s"]
             )
@@ -276,7 +276,8 @@ class Pipeline:
         shot_cfg = self._cfg["screenshot"]
         if screenshot is None and grab and shot_cfg["enabled"]:
             try:
-                screenshot = grab_screen(shot_cfg["monitor"], shot_cfg["max_side"], shot_cfg["jpeg_quality"])
+                screenshot = grab_screen(shot_cfg["monitor"], shot_cfg["max_side"], shot_cfg["jpeg_quality"],
+                                         self._cfg["overlay"]["exclude_from_capture"])
             except Exception:
                 log.exception("Скриншот не удался — спрашиваю без него")
         event_id = self._log_event(status="answering", model=self._cfg["gemini"]["answer_model"], **record)

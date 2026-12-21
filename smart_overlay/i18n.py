@@ -4,6 +4,7 @@
 а язык ответа задаётся отдельной настройкой.
 """
 
+import sys
 from typing import NamedTuple
 
 
@@ -14,6 +15,22 @@ class T(NamedTuple):
 
 
 INTERFACE_LANGUAGES = (("ru", "Русский"), ("uk", "Українська"), ("en", "English"))
+
+# На Mac те же тексты другими словами: вместо трея — строка меню, вместо ПК — Mac, другие названия клавиш.
+MAC_TERMS = {
+    "ru": (
+        ("меню в трее", "меню значка"), ("в трее", "в строке меню"), ("этом ПК", "этом Mac"),
+        ("Ctrl, Alt, Shift или Win", "⌃ Control, ⌥ Option, ⇧ Shift или ⌘ Command"),
+    ),
+    "uk": (
+        ("меню в треї", "меню значка"), ("у треї", "у рядку меню"), ("в треї", "у рядку меню"), ("цьому ПК", "цьому Mac"),
+        ("Ctrl, Alt, Shift або Win", "⌃ Control, ⌥ Option, ⇧ Shift або ⌘ Command"),
+    ),
+    "en": (
+        ("tray icon", "menu bar icon"), ("tray menu", "menu bar"), ("the tray", "the menu bar"), ("this PC", "this Mac"),
+        ("Ctrl, Alt, Shift or Win", "⌃ Control, ⌥ Option, ⇧ Shift or ⌘ Command"),
+    ),
+}
 
 _language = "ru"
 
@@ -28,7 +45,13 @@ def get_language() -> str:
 
 
 def tr(text: T | str) -> str:
-    return getattr(text, _language) if isinstance(text, T) else text
+    if not isinstance(text, T):
+        return text
+    result = getattr(text, _language)
+    if sys.platform == "darwin":
+        for old, new in MAC_TERMS[_language]:
+            result = result.replace(old, new)
+    return result
 
 
 def msg(name: str, /, **kwargs) -> str:
@@ -62,6 +85,14 @@ MESSAGES: dict[str, T] = {
                                "Whisper failed to start: {error}"),
     "status.no_audio": T("Нет доступа к звуку: {error}", "Немає доступу до звуку: {error}",
                          "Can't capture audio: {error}"),
+    "error.screen_permission": T(
+        "разрешите Smart Overlay запись экрана и системного звука (Системные настройки → Конфиденциальность "
+        "и безопасность) и перезапустите программу",
+        "дозвольте Smart Overlay запис екрана й системного звуку (Системні параметри → Приватність і безпека) "
+        "і перезапустіть програму",
+        "allow Smart Overlay to record the screen and system audio (System Settings → Privacy & Security), "
+        "then restart the app",
+    ),
     "status.listening": T("Слушаю", "Слухаю", "Listening"),
     "status.listening_manual": T("Слушаю — отвечаю только по команде", "Слухаю — відповідаю лише за командою",
                                  "Listening — answering on demand only"),

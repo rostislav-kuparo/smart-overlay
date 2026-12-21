@@ -4,8 +4,8 @@
 замечает вопросы и показывает ответ Gemini в полупрозрачном окне поверх всех окон. К вопросу прикладывается
 скриншот экрана, так что можно спрашивать и про то, что на нём видно: код, задачу, таблицу.
 
-*Windows app: listens to your PC audio, transcribes it locally with faster-whisper on the GPU, detects questions
-and shows Gemini's answers (with a screenshot as context) in an always-on-top overlay. Interface in English,
+*Windows and macOS app: listens to your computer's audio, transcribes it locally with Whisper on the GPU, detects
+questions and shows Gemini's answers (with a screenshot as context) in an always-on-top overlay. Interface in English,
 Ukrainian and Russian.*
 
 <p>
@@ -19,7 +19,12 @@ Ukrainian and Russian.*
   → скриншот → Gemini Flash (вопрос + контекст + пресет + скриншот) → ответ потоком в окно поверх экрана
 ```
 
+На macOS звук захватывает ScreenCaptureKit, а Whisper работает через MLX на видеокарте Apple. Подробности —
+в разделе [macOS](#macos).
+
 ## Установка
+
+Это установка на Windows, для Mac — раздел [macOS](#macos).
 
 Нужны Windows 10/11, Python 3.11+ с [python.org](https://www.python.org/downloads/) и видеокарта NVIDIA.
 Без видеокарты распознавание тоже работает, но на процессоре — медленнее.
@@ -34,6 +39,46 @@ Ukrainian and Russian.*
 
 Обновление: закройте программу (значок в трее → «Выход»), выполните `git pull` и снова `install.bat`.
 Удаление ярлыков: `install.bat -Uninstall`.
+
+## macOS
+
+Нужны macOS 14 или новее и инструменты командной строки Apple (`xcode-select --install`). Проверено на Apple Silicon;
+на Mac с Intel распознавание пойдёт только на процессоре, и этот вариант не проверялся.
+
+1. Скачайте репозиторий в постоянную папку и выполните `./install.sh`. Он создаст `.venv`, поставит зависимости
+   (около 1 ГБ) и соберёт `~/Applications/Smart Overlay.app`. Python 3.11–3.13 ставить заранее не обязательно: если его
+   нет, скрипт скачает свой в папку проекта и ничего не изменит в системе.
+2. Запустите **Smart Overlay** через Spotlight (⌘ + пробел). Значок появится в Dock и в строке меню справа вверху.
+   Модель Whisper (~1,6 ГБ) скачивается один раз при первом запуске.
+3. macOS попросит разрешение **«Запись экрана и системного звука»**. Включите Smart Overlay в Системных настройках →
+   Конфиденциальность и безопасность и перезапустите программу. Без разрешения она не слышит звук и не делает скриншоты.
+4. В открывшемся окне настроек вставьте ключ Gemini, нажмите «Проверить» и «Сохранить».
+
+Обновление: закройте программу (значок в строке меню → «Выход»), выполните `git pull` и снова `./install.sh`. То же самое
+нужно, если вы переместили папку проекта: приложение запоминает её адрес. Удаление: `./install.sh --uninstall`.
+
+Что отличается от Windows:
+
+- **Закрытие**: крестик закрывает только окно, программа продолжает слушать. Щелчок по значку в Dock снова открывает
+  настройки. Выйти полностью: значок в Dock → «Завершить», ⌘Q, когда программа активна, или `⌃⌥Q` откуда угодно.
+- **Строка меню**: macOS прячет значки, которым не хватило места рядом с вырезом экрана. Если значка не видно, те же
+  настройки и история открываются через Dock.
+- **Распознавание** идёт на видеокарте Apple через MLX. На M5 фраза распознаётся за ~0,45 с; на процессоре — около 4,5 с.
+  «Ширина поиска» на видеокарте не используется: поиска по лучу в mlx-whisper нет.
+- **Звук**: слышно всё, что играет на Mac, на каком бы устройстве оно ни звучало, поэтому устройство вывода не выбирается.
+- **Разрешение**: пока программа слушает, в строке меню горит значок записи. macOS время от времени сама спрашивает,
+  разрешать ли запись дальше, — это системное поведение для всех таких программ. Разрешение привязано к сборке
+  приложения: если галочка стоит, а программа всё равно просит доступ, выполните
+  `tccutil reset ScreenCapture io.github.rostislav-kuparo.smart-overlay`, перезапустите её и разрешите заново.
+  `./install.sh` делает этот сброс сам, когда приложение изменилось.
+- **Горячие клавиши**: те же сочетания, `Ctrl` — это ⌃ Control, `Alt` — ⌥ Option. Разрешения для них не нужны, и они
+  работают в любой раскладке. Удержание не повторяет прокрутку: каждое нажатие прокручивает ответ один раз.
+- **Скрытие от захвата**: окна надёжно исключаются из скриншотов для Gemini, но в записи или демонстрации экрана другими
+  программами могут быть видны: это зависит от того, как программа снимает экран.
+- **Окно настроек** открывается отдельным окном в Chrome, Edge, Brave, Chromium или Vivaldi, а без них — обычной вкладкой
+  в браузере по умолчанию.
+- **Файлы**: настройки, журнал и история лежат в `~/Library/Application Support/SmartOverlay`, профиль окна настроек —
+  в `~/Library/Caches/SmartOverlay`, модели — в `~/.cache/huggingface`.
 
 ## Как пользоваться
 
@@ -143,22 +188,34 @@ run.bat --list-devices  устройства вывода звука
 .venv\Scripts\python -m pip install -e .[dev] && .venv\Scripts\python -m pytest
 ```
 
+На macOS то же самое, но через `run.sh`:
+
+```
+./run.sh                запуск с журналом в терминале (разрешения macOS выдаются самому терминалу)
+./run.sh --demo         окно с примером ответа, без звука и Gemini
+.venv/bin/python -m pip install -e '.[dev]' && .venv/bin/python -m pytest
+```
+
 ```
 smart_overlay/
   app.py              трей, горячие клавиши, переключатели, применение настроек на лету, один экземпляр
   pipeline.py         потоки: звук → фразы → текст → вопрос → Gemini
-  audio.py            захват WASAPI loopback, Silero VAD, нарезка на фразы
-  transcriber.py      faster-whisper на GPU, подключение cuBLAS из pip-пакета
+  audio.py            Silero VAD, нарезка на фразы
+  capture_windows.py  захват звука: WASAPI loopback
+  capture_macos.py    захват звука и скриншоты: ScreenCaptureKit
+  transcriber.py      Whisper на GPU: faster-whisper и cuBLAS из pip-пакета на NVIDIA, mlx-whisper на Apple Silicon
   detector.py         быстрый фильтр «похоже на вопрос»
   gemini_client.py    проверка вопроса (JSON), потоковый ответ, пресет и язык ответа в инструкциях
   history.py          история: фразы, срабатывания детектора, ответы, скриншоты (SQLite), экспорт
   screenshot.py       снимок экрана → JPEG
   overlay.py          строка состояния и окна ответов: перетаскивание, растягивание, сквозные клики
-  hotkeys.py          глобальные горячие клавиши (RegisterHotKey)
+  native_window.py    системные свойства окон: скрытие от захвата, сквозные клики, поведение на macOS
+  hotkeys.py          глобальные горячие клавиши: hotkeys_windows.py (RegisterHotKey), hotkeys_macos.py (Carbon)
   config.py           схема настроек: значения по умолчанию, проверка, запись config.toml
   i18n.py             переводы интерфейса (ru / uk / en)
   settings_server.py  локальный сервер окна настроек
   web/settings.html   окно настроек
   web/history.html    окно истории
+macos/launcher.m      программа внутри Smart Overlay.app: запускает Python и получает разрешения macOS
 tools/make_icon.py    рисует значок
 ```

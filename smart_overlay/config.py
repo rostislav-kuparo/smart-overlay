@@ -3,6 +3,8 @@
 import copy
 import json
 import os
+import platform
+import sys
 import threading
 import tomllib
 from collections.abc import Callable
@@ -11,8 +13,15 @@ from pathlib import Path
 
 from .i18n import INTERFACE_LANGUAGES, T, msg, set_language, tr
 
-APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "SmartOverlay"
-LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SmartOverlay"
+IS_MAC = sys.platform == "darwin"
+HAS_MLX = IS_MAC and platform.machine() == "arm64"  # видеокарта Apple Silicon
+
+if IS_MAC:
+    APP_DIR = Path.home() / "Library" / "Application Support" / "SmartOverlay"
+    LOCAL_DIR = Path.home() / "Library" / "Caches" / "SmartOverlay"
+else:
+    APP_DIR = Path(os.environ.get("APPDATA", Path.home())) / "SmartOverlay"
+    LOCAL_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SmartOverlay"
 CONFIG_PATH = APP_DIR / "config.toml"
 LOG_PATH = APP_DIR / "smart_overlay.log"
 INSTANCE_PATH = APP_DIR / "instance.json"
@@ -175,11 +184,11 @@ SCHEMA: tuple[Section, ...] = (
               kind="select", options=THINKING_LEVELS),
     )),
     Section("audio", T("Звук", "Звук", "Audio"), (
-        Field("device", "", T("Устройство вывода", "Пристрій виведення", "Output device"),
+        *(() if IS_MAC else (Field("device", "", T("Устройство вывода", "Пристрій виведення", "Output device"),
               T("Распознаётся то, что играет на этом устройстве. По умолчанию — устройство, выбранное в Windows.",
                 "Розпізнається те, що грає на цьому пристрої. За замовчуванням — пристрій, вибраний у Windows.",
                 "Audio playing on this device is transcribed. By default, the device selected in Windows."),
-              kind="audio_device"),
+              kind="audio_device"),)),
         Field("vad_threshold", 0.5, T("Чувствительность к речи", "Чутливість до мовлення", "Speech sensitivity"),
               T("Выше — меньше реакции на шум и музыку, но тихая речь может пропускаться.",
                 "Вище — менше реакції на шум і музику, але тихе мовлення може пропускатися.",
@@ -199,7 +208,14 @@ SCHEMA: tuple[Section, ...] = (
               T("Длинный монолог режется на куски такой длины.", "Довгий монолог ріжеться на шматки такої довжини.",
                 "Long monologues are cut into chunks of this length."),
               min=5, max=60, step=1),
-    ), restart=True),
+    ), restart=True, description=T(
+        "Распознаётся весь звук, который играет на Mac, на каком бы устройстве он ни звучал. Нужно разрешение "
+        "«Запись экрана и системного звука».",
+        "Розпізнається весь звук, що грає на Mac, на якому б пристрої він не звучав. Потрібен дозвіл "
+        "«Запис екрана й системного звуку».",
+        "All audio playing on this Mac is transcribed, whatever device it plays on. Requires the “Screen & System "
+        "Audio Recording” permission.",
+    ) if IS_MAC else None),
     Section("whisper", T("Распознавание речи", "Розпізнавання мовлення", "Speech recognition"), (
         Field("model", "large-v3-turbo", T("Модель Whisper", "Модель Whisper", "Whisper model"),
               T("Скачивается при первом запуске. Модели меньше работают быстрее, но ошибаются чаще.",
@@ -214,19 +230,33 @@ SCHEMA: tuple[Section, ...] = (
                   ("small", T("small — быстрая (0,5 ГБ)", "small — швидка (0,5 ГБ)", "small — fast (0.5 GB)")),
                   ("base", T("base — очень быстрая, неточная", "base — дуже швидка, неточна", "base — very fast, inaccurate")),
               )),
-        Field("device", "cuda", T("Где распознавать", "Де розпізнавати", "Run on"), kind="select", options=(
-            ("cuda", T("Видеокарта NVIDIA (CUDA)", "Відеокарта NVIDIA (CUDA)", "NVIDIA GPU (CUDA)")),
+        Field("device", ("mlx" if HAS_MLX else "cpu") if IS_MAC else "cuda",
+              T("Где распознавать", "Де розпізнавати", "Run on"), kind="select", options=(
+            *(() if not HAS_MLX else (
+                ("mlx", T("Видеокарта Apple (MLX)", "Відеокарта Apple (MLX)", "Apple GPU (MLX)")),)),
+            *(() if IS_MAC else (
+                ("cuda", T("Видеокарта NVIDIA (CUDA)", "Відеокарта NVIDIA (CUDA)", "NVIDIA GPU (CUDA)")),)),
             ("cpu", T("Процессор — медленно", "Процесор — повільно", "CPU — slow")),
         )),
-        Field("compute_type", "float16", T("Точность вычислений", "Точність обчислень", "Compute precision"),
+        Field("compute_type", "int8" if IS_MAC and not HAS_MLX else "float16",
+              T("Точность вычислений", "Точність обчислень", "Compute precision"),
+              T("Для видеокарты Apple не важна. Для процессора выберите int8.",
+                "Для відеокарти Apple не має значення. Для процесора виберіть int8.",
+                "Doesn't matter for the Apple GPU. Choose int8 for the CPU.")
+              if IS_MAC else
               T("Для процессора выберите int8.", "Для процесора виберіть int8.", "Choose int8 for the CPU."),
               kind="select", options=(
                   ("float16", T("float16 — для видеокарты", "float16 — для відеокарти", "float16 — for GPU")),
-                  ("int8_float16", T("int8_float16 — меньше видеопамяти", "int8_float16 — менше відеопам'яті",
-                                     "int8_float16 — less VRAM")),
+                  *(() if IS_MAC else (
+                      ("int8_float16", T("int8_float16 — меньше видеопамяти", "int8_float16 — менше відеопам'яті",
+                                         "int8_float16 — less VRAM")),)),
                   ("int8", T("int8 — для процессора", "int8 — для процесора", "int8 — for CPU")),
               )),
         Field("beam_size", 5, T("Ширина поиска (beam size)", "Ширина пошуку (beam size)", "Beam size"),
+              T("Только для процессора: 1 — чуть быстрее, 5 — чуть точнее. На видеокарте Apple поиска по лучу нет.",
+                "Лише для процесора: 1 — трохи швидше, 5 — трохи точніше. На відеокарті Apple пошуку за променем немає.",
+                "CPU only: 1 is slightly faster, 5 slightly more accurate. The Apple GPU has no beam search.")
+              if HAS_MLX else
               T("1 — чуть быстрее, 5 — чуть точнее.", "1 — трохи швидше, 5 — трохи точніше.",
                 "1 is slightly faster, 5 slightly more accurate."),
               min=1, max=10, step=1),
@@ -310,6 +340,13 @@ SCHEMA: tuple[Section, ...] = (
                                          "Show the last transcribed phrase"), quick=True),
         Field("exclude_from_capture", True, T("Скрывать окна от захвата экрана", "Приховувати вікна від захоплення екрана",
                                               "Hide windows from screen capture"),
+              T("Окна программы не попадают на скриншоты для Gemini, поэтому он не видит свои прошлые ответы. В записи "
+                "и демонстрации экрана другими программами они могут быть видны — это зависит от программы.",
+                "Вікна програми не потрапляють на скриншоти для Gemini, тому він не бачить своїх попередніх відповідей. "
+                "У записі й демонстрації екрана іншими програмами вони можуть бути видимі — це залежить від програми.",
+                "The app's windows are left out of the screenshots sent to Gemini, so it doesn't see its own previous "
+                "answers. They may still show up when other apps record or share the screen, depending on the app.")
+              if IS_MAC else
               T("Окна программы не попадают на скриншоты, поэтому Gemini не видит свои прошлые ответы. Побочный эффект: "
                 "их не видно и при записи или демонстрации экрана.",
                 "Вікна програми не потрапляють на скриншоти, тому Gemini не бачить своїх попередніх відповідей. "
@@ -395,6 +432,13 @@ SCHEMA: tuple[Section, ...] = (
         _hotkey("settings", "ctrl+alt+s", T("Открыть настройки", "Відкрити налаштування", "Open settings")),
         _hotkey("quit", "ctrl+alt+q", T("Выход", "Вихід", "Quit")),
     ), description=T(
+        "Нажмите на поле и затем сочетание клавиш. Backspace — отключить, Esc — закончить запись. "
+        "ctrl — это ⌃ Control, alt — ⌥ Option, cmd — ⌘ Command.",
+        "Натисніть на поле, а потім сполучення клавіш. Backspace — вимкнути, Esc — завершити запис. "
+        "ctrl — це ⌃ Control, alt — ⌥ Option, cmd — ⌘ Command.",
+        "Click a field, then press the key combination. Backspace disables it, Esc stops recording. "
+        "ctrl is ⌃ Control, alt is ⌥ Option, cmd is ⌘ Command.",
+    ) if IS_MAC else T(
         "Нажмите на поле и затем сочетание клавиш. Backspace — отключить, Esc — закончить запись.",
         "Натисніть на поле, а потім сполучення клавіш. Backspace — вимкнути, Esc — завершити запис.",
         "Click a field, then press the key combination. Backspace disables it, Esc stops recording.",

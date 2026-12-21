@@ -5,7 +5,7 @@ import logging
 import os
 
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
-from PySide6.QtGui import QActionGroup, QIcon
+from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from .config import INSTANCE_PATH, ConfigStore, restart_needed
@@ -94,6 +94,9 @@ class Controller(QObject):
         self._tray.show()
 
         app.aboutToQuit.connect(self._shutdown)
+        # Монитор подключили, отключили или разбудили — строка состояния возвращается на своё место
+        for signal in (app.primaryScreenChanged, app.screenAdded, app.screenRemoved):
+            signal.connect(lambda _screen: self.overlay.apply_config(self.store.get()["overlay"]))
         self.overlay.show()
         if demo:
             self._run_demo()
@@ -302,6 +305,8 @@ class Controller(QObject):
             menu.addAction(msg("tray.close_answers", n=len(self.answers)), self.close_all_answers)
         menu.addSeparator()
         menu.addAction(msg("tray.quit"), self._app.quit)
+        for action in menu.actions() + presets.actions():
+            action.setMenuRole(QAction.MenuRole.NoRole)  # на Mac Qt иначе переносит «Настройки» и «Выход» в меню программы
         self._tray.setContextMenu(menu)
         self._menu = menu  # иначе меню соберёт сборщик мусора
 

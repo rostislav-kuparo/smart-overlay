@@ -8,9 +8,9 @@
 нет: их нужно уметь закрыть.
 """
 
-import ctypes
 import html
 import math
+import sys
 from datetime import datetime
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal, Slot
@@ -18,12 +18,9 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLayout, QTextBrowser, QToolButton, QVBoxLayout, QWidget
 
 from .i18n import msg
+from .native_window import prepare_window, set_capture_excluded, set_click_through
 
-WDA_NONE = 0x0
-WDA_EXCLUDEFROMCAPTURE = 0x11
-GWL_EXSTYLE = -20
-WS_EX_TRANSPARENT = 0x20
-WS_EX_LAYERED = 0x80000
+FONT_SCALE = 96 / 72 if sys.platform == "darwin" else 1  # пункт на Mac — 1 пиксель, а на Windows — 1⅓: иначе шрифт мельче
 STATUS_COLORS = {"ok": "#4ade80", "busy": "#facc15", "idle": "#9ca3af", "error": "#f87171"}
 ACCENT = "#b9adff"
 PAD = 14
@@ -70,15 +67,18 @@ class FloatingWindow(QWidget):
     def __init__(self, style_cfg: dict):
         # Флаг Qt WindowTransparentForInput здесь не используется: с ним Qt выбрасывает нажатия мыши,
         # даже если Windows их доставила. Сквозные клики включаются стилем окна — см. _apply_native_input_mode().
-        super().__init__(
-            None,
+        flags = (
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus,
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
+        if sys.platform == "darwin":
+            flags |= Qt.WindowType.NoDropShadowWindowHint  # тень macOS считает по прозрачности и не успевает за окном
+        super().__init__(None, flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)  # иначе окно прячется, когда программа не активна
         self.setMouseTracking(True)  # чтобы курсор менялся над краями ещё до нажатия
 
         self._panel = QFrame(self, objectName="panel")
@@ -103,29 +103,21 @@ class FloatingWindow(QWidget):
     def apply_style(self, style_cfg: dict) -> None:
         self._style_cfg = style_cfg
         self.setWindowOpacity(style_cfg["opacity"])
-        font_size = style_cfg["font_size"]
+        font_size = style_cfg["font_size"] * FONT_SCALE
         self.setStyleSheet(STYLE.format(fs=font_size, small=max(font_size - 2, 7)))
         if self.isVisible():
             self._apply_capture_exclusion()
 
     def _apply_capture_exclusion(self) -> None:
         # Окна не попадают на скриншоты — иначе Gemini видел бы собственные прошлые ответы.
-        affinity = WDA_EXCLUDEFROMCAPTURE if self._style_cfg["exclude_from_capture"] else WDA_NONE
-        ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), affinity)
+        set_capture_excluded(self, self._style_cfg["exclude_from_capture"])
 
     def _apply_native_input_mode(self) -> None:
-        """Сквозные клики — стиль WS_EX_TRANSPARENT у «слоистого» окна (полупрозрачные окна Qt такие и есть)."""
-        user32 = ctypes.windll.user32
-        hwnd = int(self.winId())
-        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        if self._interactive:
-            style &= ~WS_EX_TRANSPARENT
-        elif style & WS_EX_LAYERED:
-            style |= WS_EX_TRANSPARENT
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
+        set_click_through(self, not self._interactive)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        prepare_window(self)
         self._apply_capture_exclusion()
         self._apply_native_input_mode()
 
