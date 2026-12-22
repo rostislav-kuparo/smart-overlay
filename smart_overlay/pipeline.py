@@ -25,7 +25,7 @@ from PySide6.QtCore import QObject, Signal
 from . import answer_bank, autosetup, hardware, models
 from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
 from .config import active_preset
-from .detector import looks_like_question, mentions_name, name_stems
+from .detector import looks_like_question, mentions_name, might_be_question, name_stems
 from .history import HistoryStore
 from .i18n import msg
 from .llm import PROVIDER_NAMES, Repeat, make_client, other_provider, provider, resolve_api_key, user_names
@@ -538,7 +538,8 @@ class Pipeline:
                 self._addressed_until = now + ADDRESSED_S
             return True
         # «Питання номер три» — не вопрос по форме, но в банке ответов на него есть готовый ответ
-        return looks_like_question(text) or now < self._addressed_until or self._bank_hit(text) is not None
+        looks_like = might_be_question if self._cfg["detector"]["use_llm_check"] else looks_like_question
+        return looks_like(text) or now < self._addressed_until or self._bank_hit(text) is not None
 
     def _load_transcriber(self) -> Transcriber | None:
         """Модель из настроек, а если она не запускается на этом ПК — следующая подходящая (autosetup.load_plan)."""

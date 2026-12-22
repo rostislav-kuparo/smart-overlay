@@ -141,6 +141,8 @@ MESSAGES: dict[str, T] = {
         "Drag the window; drag edges and corners to resize. Lock it again from the tray",
     ),
     # ---------- трей ----------
+    "models.upgraded": T("Модели обновлены до новых версий: {names}", "Моделі оновлено до нових версій: {names}",
+                         "Models updated to newer versions: {names}"),
     "tray.settings": T("Настройки…", "Налаштування…", "Settings…"),
     "tray.history": T("История…", "Історія…", "History…"),
     "tray.listen": T("Слушать звук", "Слухати звук", "Listen to audio"),
@@ -346,6 +348,12 @@ MESSAGES: dict[str, T] = {
     ),
     # ---------- окно настроек ----------
     "web.title": T("Smart Overlay — настройки", "Smart Overlay — налаштування", "Smart Overlay — settings"),
+    "web.model_all": T("Все модели", "Усі моделі", "All models"),
+    "web.model_refresh": T("Обновить список", "Оновити список", "Refresh list"),
+    "web.model_refresh_failed": T("Не удалось получить список моделей", "Не вдалося отримати список моделей",
+                                  "Could not get the list of models"),
+    "web.model_custom": T("Другая модель (точное название)", "Інша модель (точна назва)", "Another model (exact name)"),
+    "web.model_changed": T("Модель: {name}", "Модель: {name}", "Model: {name}"),
     "web.save": T("Сохранить", "Зберегти", "Save"),
     "web.revert": T("Отменить", "Скасувати", "Revert"),
     "web.status_title": T("Состояние программы", "Стан програми", "App status"),

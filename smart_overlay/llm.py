@@ -163,12 +163,12 @@ def make_client(cfg: dict, name: str | None = None, on_usage: UsageCallback | No
     return GeminiClient(cfg, pack, on_usage)
 
 
-def ping(name: str, api_key: str, model: str) -> str:
+def ping(name: str, api_key: str, model: str, level: str = "") -> str:
     """Короткий запрос для проверки ключа и названия модели из окна настроек."""
     if name == "claude":
         from .claude_client import ping as claude_ping
 
-        return claude_ping(api_key, model)
+        return claude_ping(api_key, model, level)
     from .gemini_client import ping as gemini_ping
 
-    return gemini_ping(api_key, model)
+    return gemini_ping(api_key, model, level)

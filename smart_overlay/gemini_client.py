@@ -24,13 +24,15 @@ def _thinking(level: str) -> types.ThinkingConfig | None:
     return types.ThinkingConfig(thinking_level=level.upper()) if level else None
 
 
-def ping(api_key: str, model: str) -> str:
+def ping(api_key: str, model: str, thinking: str = "") -> str:
     """Короткий запрос для проверки ключа и названия модели из окна настроек."""
     # Клиент обязательно держим в переменной: временный genai.Client() сборщик мусора закрывает сразу после
     # обращения к .models, и запрос падает с «Cannot send a request, as the client has been closed».
     client = genai.Client(api_key=api_key)
     try:
-        response = client.models.generate_content(model=model, contents="Ответь одним словом: ок")
+        response = client.models.generate_content(
+            model=model, contents="Ответь одним словом: ок",
+            config=types.GenerateContentConfig(thinking_config=_thinking(thinking)))
     finally:
         client.close()
     return (response.text or "").strip()

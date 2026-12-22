@@ -9,7 +9,7 @@ import re
 
 INTERROGATIVES = {
     # русский
-    "как", "что", "чем", "чего", "почему", "зачем", "отчего", "когда", "где", "куда", "откуда", "кто", "кого",
+    "как", "что", "чё", "че", "шо", "чем", "чего", "почему", "зачем", "отчего", "когда", "где", "куда", "откуда", "кто", "кого",
     "кому", "кем", "какой", "какая", "какое", "какие", "каким", "какую", "каких", "каком", "каков", "какова",
     "сколько", "чей", "чья", "чьё", "чьи", "разве", "неужели", "можно", "можете", "можешь",
     # украинский
@@ -80,6 +80,23 @@ def name_stems(names: list[str]) -> list[str]:
 
 def mentions_name(text: str, stems: list[str]) -> bool:
     return bool(stems) and any(word.startswith(stem) for word in _words(text) for stem in stems)
+
+
+LOOSE_WORDS_MAX = 8
+# Так Whisper слышит «когда», «каком», «какая», «чому», «где», если начало слова смазано
+MISHEARD = {"тогда", "таком", "такая", "такой", "такое", "такие", "шуму", "две", "тоді", "така", "такий", "такому"}
+
+
+def might_be_question(text: str) -> bool:
+    """Мягче looks_like_question — для тех случаев, когда решает модель проверки. Whisper теряет запятые и знак вопроса,
+    а вопросительное слово бывает и в конце: «а столица Франции какая», «ты где»."""
+    words = _words(text)
+    if looks_like_question(text):
+        return True
+    if not words or len(words) > LOOSE_WORDS_MAX:
+        return False
+    first = next((w for w in words if w not in FILLERS), "")
+    return first in MISHEARD or any(w in INTERROGATIVES for w in words)
 
 
 def looks_like_question(text: str) -> bool:

@@ -35,7 +35,9 @@ function takeWindow() {
 function targetBounds(state) {
   const area = workAreaAt(state.x, state.y);
   const width = Math.min(Math.max(state.width, MIN_WIDTH), area.width);
-  let height = state.fixedHeight || Math.min(state.contentHeight, Math.round(area.height * state.maxRatio));
+  // Запомненная высота — только начальная: длинному ответу окно всё равно подрастает
+  let height = state.fixedHeight
+    || Math.max(state.minHeight, Math.min(state.contentHeight, Math.round(area.height * state.maxRatio)));
   height = Math.min(Math.max(height, MIN_HEIGHT), area.height);
   const x = Math.min(Math.max(state.x, area.x), area.x + area.width - width);
   const y = Math.min(Math.max(state.y, area.y), area.y + area.height - height);
@@ -96,7 +98,8 @@ function open(message) {
     x: anchor.x,
     y: anchor.y,
     width: message.width || 520,
-    fixedHeight: message.height || 0,
+    minHeight: message.height || 0,
+    fixedHeight: 0, // окно сжали мышью ниже ответа — таким и держим, текст листается
     maxRatio: message.maxRatio || 0.6,
     contentHeight: 120,
     dragging: false,
@@ -124,7 +127,8 @@ function open(message) {
     if (!state.dragging) return;
     state.dragging = false;
     const b = win.getBounds();
-    Object.assign(state, { x: b.x, y: b.y, width: b.width, fixedHeight: b.height });
+    const shrunk = b.height < state.contentHeight - 1;
+    Object.assign(state, { x: b.x, y: b.y, width: b.width, minHeight: b.height, fixedHeight: shrunk ? b.height : 0 });
     const p = toPhysical({ x: b.x, y: b.y });
     send({ type: "resized", id: entry.id, x: p.x, y: p.y, width: b.width, height: b.height });
   });

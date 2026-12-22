@@ -12,8 +12,8 @@ from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import (
-    answer_bank, app_windows, autojoin, autosetup, autostart, context_files, electron_ui, hardware, lecture, lecture_notes,
-    schedule, subjects,
+    ai_models, answer_bank, app_windows, autojoin, autosetup, autostart, context_files, electron_ui, hardware, lecture,
+    lecture_notes, schedule, subjects,
 )
 from .config import (
     INSTANCE_PATH, PROVIDERS, ConfigStore, active_preset, find_preset, preset_name, restart_needed, visible_presets,
@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
 WINDOW_ICON = ICON_PATH if electron_ui.IS_MAC else ICON_PATH.with_suffix(".ico")  # .ico Electron читает только на Windows
 HOTKEYS_RESUME_MS = 20_000  # если окно настроек закрыли во время записи сочетания
+MODELS_CHECK_MS = 12 * 3_600_000  # как часто узнавать о новых моделях ИИ
 HISTORY_PRUNE_MS = 3_600_000  # раз в час удаляем записи старше срока хранения
 CASCADE_STEP, CASCADE_LIMIT = 28, 8  # открытые окна ответов ставятся лесенкой
 ELECTRON_RESTARTS = 3  # сколько раз перезапускать упавший Electron, прежде чем сдаться
@@ -55,6 +56,7 @@ class Controller(QObject):
     hotkeys_enabled = Signal(bool)
     lecture_done = Signal(str, str, bool)  # путь к конспекту (пусто — не вышло), примечание, была ли ошибка
     lectures_recovered = Signal(str)  # названия уроков, конспекты которых восстановлены после сбоя
+    models_checked = Signal(list)  # проверенные замены устаревших моделей (ai_models.check_upgrades)
     setup_offered = Signal(str)  # стоит подобрать модель заново: почему (autosetup.offer_reason)
 
     setup: autosetup.SetupFile | None = None
@@ -65,6 +67,7 @@ class Controller(QObject):
         super().__init__()
         self._app = app
         self.store = ConfigStore()
+        self.models = ai_models.ModelCatalog()
         self._demo = demo
         self.setup = autosetup.SetupFile()
         if self.store.fresh and not self.setup.state:
@@ -179,6 +182,7 @@ class Controller(QObject):
             on_history_ask=self._on_history_ask,
             set_hotkeys_enabled=self.hotkeys_enabled.emit,
             usage=self.usage,
+            models=self.models,
             telegram=self.telegram,
         )
         # Подбор модели под этот ПК: при первом запуске — до загрузки модели, потом — по кнопке в настройках
@@ -227,9 +231,14 @@ class Controller(QObject):
         for signal in (app.primaryScreenChanged, app.screenAdded, app.screenRemoved):
             signal.connect(lambda _screen: self.overlay.apply_config(self.store.get()["overlay"]))
         self.overlay.show()
+        self.models_checked.connect(self._upgrade_models)
+        self._models_timer = QTimer(self, interval=MODELS_CHECK_MS)
+        self._models_timer.timeout.connect(self._check_models)
         if demo:
             self._run_demo()
         else:
+            self._models_timer.start()
+            QTimer.singleShot(3000, self._check_models)
             if self.setup.state == "new" and not background:
                 self._pipeline_held = True
                 self._on_status(msg("status.setup"), "busy")
@@ -279,6 +288,9 @@ class Controller(QObject):
             self.overlay.set_listening(True)
         else:
             self.pipeline.update_config(new)
+        if old["ai"]["auto_update_models"] < new["ai"]["auto_update_models"] or any(
+                old[name]["api_key"] != new[name]["api_key"] for name in PROVIDER_NAMES):
+            self._check_models()
         if old["schedule"] != new["schedule"]:
             self._update_autostart(new)
         if old["overlay"] != new["overlay"]:
@@ -339,6 +351,30 @@ class Controller(QObject):
             self.pipeline.start()
         self.pipeline.set_paused(not self.runtime["listening"])
         self._update_answers_view()
+
+    def _check_models(self) -> None:
+        """В фоне: какие модели доступны и не вышли ли новые версии выбранных."""
+        cfg = self.store.get()
+
+        def check() -> None:
+            try:
+                if upgrades := ai_models.check_upgrades(cfg, self.models):
+                    self.models_checked.emit(upgrades)
+            except Exception:
+                log.exception("Ошибка обновления моделей")
+
+        threading.Thread(target=check, name="models-check", daemon=True).start()
+
+    @Slot(list)
+    def _upgrade_models(self, upgrades: list) -> None:
+        done: list[tuple[str, str]] = []
+        old, new = self.store.update(lambda cfg: done.extend(ai_models.apply_upgrades(cfg, upgrades)))
+        if not done:
+            return
+        names = ", ".join(f"{ai_models.title(before)} → {ai_models.title(after)}" for before, after in dict(done).items())
+        log.info("Модели обновлены: %s", names)
+        self._apply(old, new)
+        self._tray.showMessage("Smart Overlay", msg("models.upgraded", names=names))
 
     def _check_setup(self) -> None:
         """В фоне: если выбранная модель этому ПК не подходит — предложить подобрать. Сами ничего не меняем."""

@@ -1,6 +1,6 @@
 import pytest
 
-from smart_overlay.detector import looks_like_question
+from smart_overlay.detector import looks_like_question, might_be_question
 
 
 @pytest.mark.parametrize("text", [
@@ -24,3 +24,14 @@ def test_questions(text):
 ])
 def test_not_questions(text):
     assert not looks_like_question(text)
+
+
+@pytest.mark.parametrize("text", ["А столица Франции какая", "Ты где", "Тогда Наполеон жёг Москву.",
+                                  "В таком году началась война.", "Шуму трава зелена."])
+def test_loose_filter_catches_garbled_questions(text):
+    assert might_be_question(text)
+
+
+@pytest.mark.parametrize("text", ["", "Сегодня хорошая погода.", "Мы вчера закончили первую главу и пошли домой."])
+def test_loose_filter_skips_statements(text):
+    assert not might_be_question(text)

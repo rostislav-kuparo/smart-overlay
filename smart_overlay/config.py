@@ -55,6 +55,9 @@ CHECK_PROMPT = """\
 (например: «как работает…», «расскажите про…», «объясните…», «сколько будет…», «what is…»).
 Не считаются вопросом: риторические вопросы, явно оборванные на середине фразы, вопросы, на которые говорящий \
 тут же отвечает сам, реплики из рекламы или фонового видео.
+Распознавание часто теряет знак вопроса и искажает первое слово: «Тогда Наполеон сжёг Москву» — это «Когда Наполеон \
+сжёг Москву?», «в таком году началась война» — «в каком году…». Если реплика явно похожа на такой вопрос, восстанови \
+его в поле question и отвечай is_question = true.
 Также НЕ считаются вопросом организационные и технические реплики, на которые не нужен ответ по существу:
 — проверка связи: «слышно меня?», «видно экран?», «звук/видео идёт?», «чути мене?», «видно презентацію?», \
 «йде звук?», «can you hear me?»;
@@ -114,7 +117,7 @@ class Field:
     label: T
     help: T | None = None
     # text | secret | int | float | bool | select | textarea | hotkey | audio_device | monitor | hidden
-    # | preset_active | preset_list | lesson_list
+    # | model | preset_active | preset_list | lesson_list
     kind: str = ""
     options: tuple = ()  # для select — допустимые (значение, подпись); для text — подсказки (значение, "")
     min: float | None = None
@@ -230,6 +233,14 @@ SCHEMA: tuple[Section, ...] = (
                 "Ключ і моделі кожного сервісу — у його розділі нижче.",
                 "Each service's key and models are in its own section below."),
               kind="select", options=PROVIDERS, quick=True),
+        Field("auto_update_models", True, T("Обновлять модели автоматически", "Оновлювати моделі автоматично",
+                                            "Update models automatically"),
+              T("Когда выходит новая версия выбранной модели (например, Opus 5.5 → Opus 5.6), программа проверяет её и "
+                "переходит на неё сама. Чтобы остаться на старой версии, выключите.",
+                "Коли виходить нова версія вибраної моделі (наприклад, Opus 5.5 → Opus 5.6), програма перевіряє її й "
+                "переходить на неї сама. Щоб залишитися на старій версії, вимкніть.",
+                "When a new version of the selected model comes out (say, Opus 5.5 → Opus 5.6), the app tests it and "
+                "switches by itself. Turn this off to stay on an older version.")),
     )),
     Section("gemini", T("Gemini", "Gemini", "Gemini"), (
         Field("api_key", "", T("Ключ API", "Ключ API", "API key"),
@@ -243,7 +254,7 @@ SCHEMA: tuple[Section, ...] = (
         Field("answer_model", "gemini-3.8-flash", T("Модель для ответа", "Модель для відповіді", "Answer model"),
               T("Получает вопрос, контекст разговора и скриншот.", "Отримує питання, контекст розмови та скриншот.",
                 "Receives the question, conversation context and screenshot."),
-              options=(("gemini-3.8-flash", ""), ("gemini-3.6-flash", ""), ("gemini-3.1-pro-preview", ""))),
+              kind="model"),
         Field("answer_thinking", "low",
               T("Глубина размышлений при ответе", "Глибина міркувань під час відповіді", "Answer thinking level"),
               T("Больше — точнее, но медленнее. У gemini-3.8-flash минимальный уровень — «Низкая».",
@@ -256,7 +267,7 @@ SCHEMA: tuple[Section, ...] = (
               T("Быстрая дешёвая модель, вызывается на каждую фразу, похожую на вопрос.",
                 "Швидка дешева модель, викликається на кожну фразу, схожу на питання.",
                 "A fast, cheap model called for every phrase that looks like a question."),
-              options=(("gemini-3.5-flash-lite", ""), ("gemini-3.1-flash-lite", ""))),
+              kind="model"),
         Field("check_thinking", "minimal",
               T("Глубина размышлений при проверке", "Глибина міркувань під час перевірки", "Check thinking level"),
               kind="select", options=THINKING_LEVELS),
@@ -270,11 +281,11 @@ SCHEMA: tuple[Section, ...] = (
                 "Create one at platform.claude.com → API keys (paid per token). Stored only in the settings file on "
                 "this PC. If empty, the ANTHROPIC_API_KEY environment variable is used."),
               kind="secret"),
-        Field("answer_model", "claude-opus-5-5", T("Модель для ответа", "Модель для відповіді", "Answer model"),
-              T("claude-opus-5-5 — самая умная; claude-sonnet-5-5 и claude-haiku-5-5 — быстрее и дешевле.",
-                "claude-opus-5-5 — найрозумніша; claude-sonnet-5-5 і claude-haiku-5-5 — швидші й дешевші.",
-                "claude-opus-5-5 is the smartest; claude-sonnet-5-5 and claude-haiku-5-5 are faster and cheaper."),
-              options=(("claude-opus-5-5", ""), ("claude-sonnet-5-5", ""), ("claude-haiku-5-5", ""))),
+        Field("answer_model", "claude-opus-5-6", T("Модель для ответа", "Модель для відповіді", "Answer model"),
+              T("Получает вопрос, контекст разговора и скриншот. Меняется сразу, без кнопки «Сохранить».",
+                "Отримує питання, контекст розмови та скриншот. Змінюється одразу, без кнопки «Зберегти».",
+                "Receives the question, conversation context and screenshot. Applies at once, no need to press Save."),
+              kind="model"),
         Field("answer_effort", "low", T("Глубина размышлений при ответе", "Глибина міркувань під час відповіді",
                                         "Answer effort"),
               T("Больше — точнее, но первые слова появляются позже.",
@@ -282,16 +293,16 @@ SCHEMA: tuple[Section, ...] = (
                 "Higher is more accurate, but the first words appear later."),
               kind="select", options=CLAUDE_EFFORTS),
         Field("fast_mode", False, T("Быстрый режим", "Швидкий режим", "Fast mode"),
-              T("Только для claude-opus-5-5: текст печатается до 2,5 раза быстрее, но токены вдвое дороже.",
-                "Лише для claude-opus-5-5: текст друкується до 2,5 раза швидше, але токени вдвічі дорожчі.",
-                "claude-opus-5-5 only: text streams up to 2.5× faster, at twice the token price.")),
+              T("Только для Opus 5.5 и Fable 5.2: текст печатается до 2,5 раза быстрее, но токены вдвое дороже.",
+                "Лише для Opus 5.5 і Fable 5.2: текст друкується до 2,5 раза швидше, але токени вдвічі дорожчі.",
+                "Opus 5.5 and Fable 5.2 only: text streams up to 2.5× faster, at twice the token price.")),
         Field("check_model", "claude-haiku-5-5",
               T("Модель для проверки «это вопрос?»", "Модель для перевірки «це питання?»",
                 "Model for the “is it a question?” check"),
               T("Быстрая дешёвая модель, вызывается на каждую фразу, похожую на вопрос.",
                 "Швидка дешева модель, викликається на кожну фразу, схожу на питання.",
                 "A fast, cheap model called for every phrase that looks like a question."),
-              options=(("claude-haiku-5-5", ""), ("claude-sonnet-5-5", ""))),
+              kind="model"),
         Field("check_effort", "low", T("Глубина размышлений при проверке", "Глибина міркувань під час перевірки",
                                        "Check effort"),
               kind="select", options=CLAUDE_EFFORTS[:3]),
@@ -320,7 +331,7 @@ SCHEMA: tuple[Section, ...] = (
                 "Менше — відповідь приходить швидше, але питання частіше ріжеться на частини.",
                 "Lower answers sooner but splits questions more often."),
               min=300, max=2000, step=50),
-        Field("min_speech_ms", 400, T("Минимальная длина фразы, мс", "Мінімальна довжина фрази, мс",
+        Field("min_speech_ms", 250, T("Минимальная длина фразы, мс", "Мінімальна довжина фрази, мс",
                                       "Minimum phrase length, ms"),
               T("Более короткие звуки игнорируются.", "Коротші звуки ігноруються.", "Shorter sounds are ignored."),
               min=100, max=2000, step=50),
@@ -743,10 +754,10 @@ SCHEMA: tuple[Section, ...] = (
                 "Простіше розтягнути будь-яке вікно відповіді мишею — нові відкриються такими ж.",
                 "Easier: stretch any answer window and new ones open the same size."),
               min=280, max=3000, step=10),
-        Field("height", 0, T("Высота нового окна, px", "Висота нового вікна, px", "New window height, px"),
-              T("0 — окно растёт вместе с ответом, до максимальной высоты.",
-                "0 — вікно росте разом із відповіддю, до максимальної висоти.",
-                "0 means the window grows with the answer, up to the maximum height."),
+        Field("height", 0, T("Начальная высота окна, px", "Початкова висота вікна, px", "Initial window height, px"),
+              T("Окно не бывает ниже и растёт вместе с ответом, до максимальной высоты. 0 — по содержимому.",
+                "Вікно не буває нижчим і росте разом із відповіддю, до максимальної висоти. 0 — за вмістом.",
+                "The window is never shorter and grows with the answer, up to the maximum height. 0 fits the content."),
               min=0, max=3000, step=10),
         Field("max_height_ratio", 0.6, T("Максимальная высота, доля экрана", "Максимальна висота, частка екрана",
                                          "Maximum height, share of the screen"),
@@ -920,6 +931,9 @@ def _migrate(data: dict) -> None:
         answers.pop("width")
     overlay.pop("height", None)
     overlay.pop("show_transcript", None)
+    # 400 мс было значением по умолчанию и записалось само: короткие вопросы («ты где?») при нём терялись
+    if "auto_update_models" not in data.get("ai", {}) and data.get("audio", {}).get("min_speech_ms") == 400:
+        data["audio"].pop("min_speech_ms")
     # Выжимка была включена по умолчанию и записалась в файл сама — теперь она только по выбору
     data.get("lecture", {}).pop("summary", None)
 
@@ -1104,7 +1118,7 @@ def _coerce(field: Field, raw, current):
     text = "" if raw is None else str(raw)
     if kind == "select" and text not in {value for value, _ in field.options}:
         raise ValueError(msg("error.invalid"))
-    if kind in ("hotkey", "text", "secret", "audio_device"):
+    if kind in ("hotkey", "text", "secret", "audio_device", "model"):
         text = text.strip()
     if kind == "hotkey":
         text = text.lower().replace(" ", "")

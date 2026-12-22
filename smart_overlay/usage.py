@@ -32,11 +32,28 @@ class Price:
 
 
 PRICES = {
+    "claude-fable-5-2": Price(8.0, 40.0, 0.20),
+    "claude-fable-5": Price(10.0, 50.0, 1.0),
+    "claude-opus-5-6": Price(4.0, 20.0, 0.20),
     "claude-opus-5-5": Price(4.0, 20.0, 0.20),
+    "claude-opus": Price(5.0, 25.0, 0.50),
+    "claude-sonnet-5-6": Price(2.0, 10.0, 0.10),
     "claude-sonnet-5-5": Price(2.0, 10.0, 0.10),
+    "claude-sonnet": Price(3.0, 15.0, 0.30),
     "claude-haiku-5-5": Price(0.10, 0.50, 0.01),
+    "claude-haiku": Price(1.0, 5.0, 0.10),
+    "claude": Price(10.0, 50.0, 1.0),
 }
 FAST_MULTIPLIER = 2.0
+
+
+def price_of(model: str) -> Price | None:
+    """Цена модели, а незнакомой — цена её семейства с запасом: иначе дневной лимит перестал бы её считать."""
+    while model:
+        if model in PRICES:
+            return PRICES[model]
+        model = model.rpartition("-")[0]
+    return None
 
 
 @dataclass(frozen=True)
@@ -58,7 +75,7 @@ class Usage:
     @property
     def cost(self) -> float | None:
         """Примерная стоимость в долларах; None — цена неизвестна (например, бесплатный Gemini)."""
-        price = PRICES.get(self.model)
+        price = price_of(self.model)
         if price is None:
             return None
         cost = (self.input * price.input + self.output * price.output + self.cache_read * price.cache_read

@@ -111,7 +111,11 @@ class SettingsServer:
         set_hotkeys_enabled: Callable[[bool], None],
         usage=None,
         telegram=None,
+        models=None,
     ):
+        from .ai_models import ModelCatalog
+
+        self._models = models or ModelCatalog(None)
         self._telegram = telegram  # telegram_link.TelegramLink
         self.fitting = None  # setup_flow.SetupFlow — подбор модели под ПК
         self._usage = usage
@@ -188,9 +192,22 @@ class SettingsServer:
                        "prefix": KEY_PREFIX[name], "title": title}
                 for name, title in PROVIDER_NAMES.items()
             },
+            "models": {name: self._models.options(name) for name in PROVIDER_NAMES},
             "config_path": str(CONFIG_PATH),
             "log_path": str(LOG_PATH),
         }
+
+    def get_models(self, query: dict) -> dict:
+        """Список моделей от самих сервисов. С force — заново, даже если недавно уже спрашивали."""
+        from .llm import resolve_api_key
+        from .ai_models import FRESH_S
+
+        cfg = self._store.get()
+        ok = True
+        for name in PROVIDER_NAMES:
+            if key := resolve_api_key(cfg, name):
+                ok &= self._models.refresh(name, key, 0 if _first(query, "force") else FRESH_S)
+        return {"ok": ok, "models": {name: self._models.options(name) for name in PROVIDER_NAMES}}
 
     def get_devices(self, query: dict) -> dict:
         from .audio import list_loopback_devices
@@ -462,6 +479,7 @@ class _Handler(BaseHTTPRequestHandler):
         routes = {
             "/api/settings": self.owner.get_settings,
             "/api/devices": self.owner.get_devices,
+            "/api/models": self.owner.get_models,
             "/api/status": self.owner.get_status,
             "/api/history": self.owner.get_history,
             "/api/history/phrases": self.owner.get_phrases,

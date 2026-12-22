@@ -259,6 +259,9 @@
             font-variant-numeric: tabular-nums; }
 
   /* текст с подсказками, ключ, инструкции */
+  .models-more { margin-top: 10px; }
+  .models-more summary { cursor: pointer; color: var(--muted); width: max-content; }
+  .models-more[open] > * + * { margin-top: 10px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   button.chip { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--sunken); color: var(--muted);
                 font-size: 12px; }
@@ -1046,6 +1049,52 @@ function textTile(o, field, get, set) {
   return tile(o, "text w2", el("div", { class: "tile-body" }, input, chips.length ? el("div", { class: "chips" }, chips) : null));
 }
 
+// Модель ИИ: новейшие — карточками, остальные — под «Все модели». Выбор применяется сразу
+const modelTiles = new Map();
+function modelTile(o, provider, key) {
+  const models = meta.models[provider] || [];
+  const current = values[provider][key];
+  const known = models.find((m) => m.id === current);
+  const shown = models.filter((m) => m.main || m.id === current);
+  if (!known && current) shown.unshift({ id: current, name: current, note: "" });
+  const nameOf = (id) => models.find((m) => m.id === id)?.name || id;
+  const pick = async (value, undo) => {
+    value = value.trim();
+    if (!value || value === values[provider][key]) return;
+    let failed = false;
+    await instant(provider, key, value, () => { failed = true; undo(); });
+    if (failed) return;
+    toast(M.model_changed.replace("{name}", nameOf(value)));
+    redrawModels();
+  };
+  const node = choiceTile({ ...o, wide: true, value: current, onpick: pick,
+    options: shown.map((m) => [m.id, `${m.name} — ${m.note || m.id}`]) });
+  const rest = models.filter((m) => !shown.includes(m));
+  const custom = el("input", { type: "text", placeholder: M.model_custom, "aria-label": M.model_custom, spellcheck: false,
+    onchange: () => pick(custom.value, () => {}) });
+  const refresh = el("button", { type: "button", class: "link", onclick: () => loadModels(true) }, icon("refresh-cw"), M.model_refresh);
+  const more = el("details", { class: "models-more" }, el("summary", {}, M.model_all),
+    el("div", { class: "chips" }, rest.map((m) => el("button", { type: "button", class: "chip", title: m.id,
+      onclick: () => pick(m.id, () => {}) }, m.name))),
+    custom, el("div", {}, refresh));
+  more.open = Boolean(modelTiles.get(o.id)?.node.querySelector("details")?.open);
+  node.append(more);
+  modelTiles.set(o.id, { node, build: () => modelTile(o, provider, key) });
+  return node;
+}
+
+function redrawModels() {
+  for (const { node, build } of [...modelTiles.values()]) if (node.isConnected) node.replaceWith(build());
+}
+
+async function loadModels(force) {
+  const reply = await api("/api/models" + (force ? "?force=1" : "")).catch(() => ({ ok: false }));
+  if (force && !reply.ok) toast(M.model_refresh_failed);
+  if (!reply.models || JSON.stringify(reply.models) === JSON.stringify(meta.models)) return;
+  meta.models = reply.models;
+  redrawModels();
+}
+
 function textareaTile(o, field, get, set) {
   const area = el("textarea", { id: o.id, value: get(), spellcheck: false, oninput: (e) => set(e.target.value) });
   const reset = el("button", { type: "button", class: "link", onclick: () => { area.value = field.default; set(field.default); } },
@@ -1611,6 +1660,7 @@ function renderField(section, field) {
 
     case "textarea": return textareaTile(o, field, get, set);
     case "secret": return secretTile(o, section.key, set);
+    case "model": return modelTile(o, section.key, field.key);
     case "hotkey": return hotkeyTile(o, get, set);
     case "lesson_list": return lessonsTile(o, get, set);
     default: return textTile(o, field, get, set);
@@ -1654,6 +1704,7 @@ function secretTile(o, provider, set) {
         input.placeholder = M.key_saved;
         message += ". " + M.key_stored;
         updateDirty();
+        loadModels(true);
       }
     }
     result.className = "result " + (reply.ok ? "ok" : "fail");
@@ -1738,6 +1789,7 @@ async function refresh() {
       }
     }
     version = settings.version;
+    redrawModels();
     document.getElementById("control").replaceWith(renderControls());
     applyCategory();
     renderSwitcher();
@@ -1825,7 +1877,7 @@ document.addEventListener("keydown", (e) => {
 });
 window.addEventListener("beforeunload", (e) => { if (isDirty()) e.preventDefault(); });
 
-load().catch(() => {
+load().then(() => { loadModels(false); }).catch(() => {
   document.getElementById("main").replaceChildren(el("div", { class: "loading" }, M.load_failed || "Error"));
 });
 setInterval(pollStatus, 1500);

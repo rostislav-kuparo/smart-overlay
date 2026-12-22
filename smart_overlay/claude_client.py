@@ -4,7 +4,7 @@
 - соединение с сервером держится между запросами (не тратим время на TLS при каждом вопросе);
 - инструкции и файлы пресета кэшируются на стороне Anthropic (prompt caching): повторно они не обрабатываются,
   и первые слова ответа приходят быстрее. Кэш прогревается заранее, при создании клиента;
-- глубина размышлений по умолчанию низкая, а для claude-opus-5-5 есть быстрый режим.
+- глубина размышлений по умолчанию низкая, а для Opus 5.5 и Fable 5.2 есть быстрый режим.
 """
 
 import base64
@@ -29,8 +29,9 @@ CHECK_MAX_TOKENS = 2000
 CACHE = {"type": "ephemeral", "ttl": "1h"}
 # Если модель откажется отвечать по соображениям безопасности, сервер сам переспросит подходящую модель
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
-FAST_MODELS = {"claude-opus-5-5"}
+FALLBACK_MODELS = {"claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5",
+                   "claude-fable-5-2", "claude-fable-5-1"}
+FAST_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
 
 
 def _client(api_key: str) -> anthropic.Anthropic:
@@ -38,11 +39,11 @@ def _client(api_key: str) -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=api_key, http_client=anthropic.DefaultHttpxClient(limits=limits))
 
 
-def ping(api_key: str, model: str) -> str:
+def ping(api_key: str, model: str, effort: str = "low") -> str:
     """Короткий запрос для проверки ключа и названия модели из окна настроек."""
     with _client(api_key) as client:
         response = client.messages.create(
-            model=model, max_tokens=256, output_config={"effort": "low"},
+            model=model, max_tokens=1024, output_config={"effort": effort or "low"},
             messages=[{"role": "user", "content": "Ответь одним словом: ок"}],
         )
     return "".join(block.text for block in response.content if block.type == "text").strip()
@@ -120,10 +121,20 @@ class ClaudeClient:
 
     def check_question(self, transcript: str) -> str | None:
         """Возвращает полную формулировку вопроса или None, если последняя реплика — не вопрос."""
-        response = self._client.messages.parse(
-            **self._check_params, messages=[{"role": "user", "content": transcript}], output_format=QuestionCheck
-        )
-        self._on_usage(_usage(self.check_model, response.usage))
+        for attempt in range(2):
+            try:
+                response = self._client.messages.parse(
+                    **self._check_params, messages=[{"role": "user", "content": transcript}], output_format=QuestionCheck
+                )
+            except ValueError:  # модель изредка не выдерживает заданный формат — повтор обычно помогает
+                if attempt:
+                    raise
+                continue
+            self._on_usage(_usage(self.check_model, response.usage))
+            if response.stop_reason != "schema_enforcement_failed":
+                break
+        else:
+            return None
         return None if response.stop_reason == "refusal" else check_result(response.parsed_output)
 
     def _open(self, messages: list[dict], fast: bool):

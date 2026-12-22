@@ -83,7 +83,7 @@ def server(monkeypatch, tmp_path):
 def cfg():
     cfg = copy.deepcopy(DEFAULTS)
     cfg["ai"]["provider"] = "claude"
-    cfg["claude"].update(api_key="test", fast_mode=True)
+    cfg["claude"].update(api_key="test", fast_mode=True, answer_model="claude-opus-5-5")
     return cfg
 
 

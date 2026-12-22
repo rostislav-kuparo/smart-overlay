@@ -113,7 +113,7 @@ button.pill svg { width: 13px; height: 13px; }
   background: var(--bg);
   color: var(--muted);
   font-size: calc(var(--fs) - 2pt);
-  -webkit-app-region: drag;
+  /* не за неё перетаскивают: над областью перетаскивания macOS не пропускает колёсико, и текст не листался */
   user-select: none;
   font-variant-numeric: tabular-nums;
 }

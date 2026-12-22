@@ -19,6 +19,10 @@ SAMPLE_RATE = 16000
 FRAME = 512  # окно Silero VAD при 16 кГц — 32 мс
 CONTEXT = 64  # Silero v5/v6 перед каждым окном ждёт 64 последних сэмпла предыдущего
 FRAME_MS = FRAME * 1000 // SAMPLE_RATE
+# Тихий звук для Silero усиливаем: на созвоне с тихим голосом она иначе не слышит начала фразы. Whisper получает исходный
+LEVEL_TARGET = 0.1  # до такой громкости (RMS) доводим речь
+LEVEL_FLOOR = 0.0015  # тише — это уже фон, а не голос
+LEVEL_FALL = 0.995  # как быстро забывается громкость прошлой речи (за окно 32 мс)
 
 
 class SileroVAD:
@@ -56,8 +60,8 @@ class PhraseSegmenter:
         min_silence_ms: int = 700,
         min_speech_ms: int = 400,
         max_phrase_s: float = 25,
-        pre_roll_ms: int = 300,
-        tail_ms: int = 200,
+        pre_roll_ms: int = 800,
+        tail_ms: int = 300,
     ):
         self._vad = vad
         self._on = threshold
@@ -68,6 +72,7 @@ class PhraseSegmenter:
         self._max_frames = int(max_phrase_s * 1000 // FRAME_MS)
         self._tail = tail_ms // FRAME_MS
         self._pre_roll: deque[np.ndarray] = deque(maxlen=max(1, pre_roll_ms // FRAME_MS))
+        self._level = LEVEL_TARGET
         self._pending = np.zeros(0, dtype=np.float32)
         self._last_audio = time.monotonic()
         self.last_onset = 0.0  # когда в последний раз началась речь (time.monotonic())
@@ -93,11 +98,18 @@ class PhraseSegmenter:
         frames = self._pending[: n * FRAME].reshape(n, FRAME)
         self._pending = self._pending[n * FRAME :]
         phrases = []
-        for frame, prob in zip(frames, self._vad(frames)):
+        for frame, prob in zip(frames, self._vad(self._louder(frames))):
             phrase = self._step(frame, prob)
             if phrase is not None:
                 phrases.append(phrase)
         return phrases
+
+    def _louder(self, frames: np.ndarray) -> np.ndarray:
+        gains = np.empty((len(frames), 1), dtype=np.float32)
+        for i, rms in enumerate(np.sqrt((frames * frames).mean(axis=1))):
+            self._level = max(float(rms), self._level * LEVEL_FALL, LEVEL_FLOOR)
+            gains[i] = max(1.0, LEVEL_TARGET / self._level)
+        return np.clip(frames * gains, -1.0, 1.0)
 
     def flush_if_idle(self) -> np.ndarray | None:
         """Система может не присылать данные, пока на компьютере тишина, — тогда закрываем фразу по таймеру."""

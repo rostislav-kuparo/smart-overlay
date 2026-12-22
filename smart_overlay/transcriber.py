@@ -9,6 +9,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import hallucinations
+from .config import LANGUAGES
 from .audio import SAMPLE_RATE
 
 log = logging.getLogger(__name__)
@@ -130,6 +131,12 @@ class Transcriber:
         return time.perf_counter() - started
 
 
+# Автоопределение языка: насколько ожидаем каждый, пока ничего не слышали
+LIKELY_LANGUAGES = {"ru": 1.0, "uk": 1.0, "en": 0.5}
+RARE_LANGUAGE = 0.05
+SURE_LANGUAGE_S = 2.0
+
+
 class _MlxSegment(NamedTuple):
     text: str
     avg_logprob: float
@@ -149,13 +156,33 @@ class MlxTranscriber(Transcriber):
         self._path = model
         self._language = None if language in ("", "auto") else language
         self.quality: tuple[float, float] | None = None
+        self._habit: dict[str, float] = {}  # на каких языках говорили в последних фразах
         self.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32))  # первый вызов загружает модель
 
     def _segments(self, audio: np.ndarray, hotwords: str = "", **options):
         options.setdefault("condition_on_previous_text", False)
-        reply = self._mlx.transcribe(audio, path_or_hf_repo=self._path, language=self._language, verbose=None,
+        language = self._language or self._detect(audio)
+        reply = self._mlx.transcribe(audio, path_or_hf_repo=self._path, language=language, verbose=None,
                                      without_timestamps=True, initial_prompt=hotwords or None, **options)
         return [_MlxSegment(s["text"], s["avg_logprob"], s["no_speech_prob"]) for s in reply["segments"]]
+
+    def _detect(self, audio: np.ndarray) -> str:
+        """Язык фразы. По одному-двум словам Whisper принимает русский за македонский, а украинский за польский, поэтому
+        выбираем только из языков программы и учитываем, на каком говорили только что."""
+        import mlx.core as mx
+        from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+        from mlx_whisper.transcribe import ModelHolder
+
+        model = ModelHolder.get_model(self._path, mx.float16)
+        mel = log_mel_spectrogram(audio, n_mels=model.dims.n_mels, padding=N_SAMPLES)
+        _, probs = model.detect_language(pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16))
+        scores = {code: probs.get(code, 0.0) * (LIKELY_LANGUAGES.get(code, RARE_LANGUAGE) + self._habit.get(code, 0.0))
+                  for code, _ in LANGUAGES}
+        best = max(scores, key=scores.get)
+        if len(audio) >= SURE_LANGUAGE_S * SAMPLE_RATE and probs.get(best, 0.0) > 0.5:  # короткой фразе не верим
+            self._habit = {code: value * 0.8 for code, value in self._habit.items()}
+            self._habit[best] = self._habit.get(best, 0.0) + 1.0
+        return best
 
     def transcribe_joined(self, phrases: list[np.ndarray], hotwords: str = "") -> list[tuple[str, tuple | None]]:
         return [(self.transcribe(phrase, hotwords), self.quality) for phrase in phrases]
