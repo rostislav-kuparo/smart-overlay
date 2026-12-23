@@ -8,7 +8,7 @@ from smart_overlay.config import (
     save_config, validate, visible_presets,
 )
 from smart_overlay.context_files import ContextFile
-from smart_overlay.llm import MATH_RULE, ContextPack, build_instructions
+from smart_overlay.llm import LECTURE_RULES, MATH_RULE, ContextPack, build_instructions
 from smart_overlay.i18n import MESSAGES, T, set_language
 
 
@@ -273,7 +273,7 @@ def test_instructions_include_preset_and_answer_language():
     cfg["presets"]["active"] = ""
     cfg["language"]["answer"] = "auto"
     answer, check = build_instructions(cfg)
-    assert answer == f"{cfg['prompts']['answer']}\n{MATH_RULE}" and check.startswith(cfg["prompts"]["check"] + "\n\nСтроки")
+    assert answer.startswith(f"{cfg['prompts']['answer']}\n{MATH_RULE}\n\n{LECTURE_RULES}") and "Созвон" not in answer + check
 
     pack = ContextPack(whole=[ContextFile("конспект.pdf", "application/pdf", b"")], searched=["лекция 1.txt"])
     cfg["detector"]["names"] = "Ростислав, Ростик"

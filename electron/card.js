@@ -1,11 +1,11 @@
-// Карточки на экране: «Записать эту пару?» по центру и «Слайды не сохраняются» сверху. Фокус не забирают: в это время
+// Карточки на экране: «Записать эту пару?» по центру, «Слайды не сохраняются» и «Похоже, другой предмет» сверху. Фокус не забирают: в это время
 // в Teams могут печатать. Что на них написано и что делать по нажатию, решает Python.
 
 const { ipcMain, screen } = require("electron");
 const { send, floatingWindow, placeWindow, applyStyle, toDip } = require("./common");
 const statusbar = require("./statusbar");
 
-const WIDTHS = { offer: 480, notice: 420 };
+const WIDTHS = { offer: 480, notice: 420, mismatch: 420 };
 const MARGIN = 24;
 
 const cards = new Map(); // имя → { win, loaded, message, height }

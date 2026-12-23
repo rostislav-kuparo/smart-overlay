@@ -52,9 +52,7 @@ CHECK_PROMPT = """\
 — перекличка и организация: «все подключились?», «кто отсутствует?», «можно начинать?», «готовы?», \
 «есть вопросы?», «всем понятно?»;
 — просьбы к группе: «включите микрофон», «напишите в чат плюс», «откройте презентацию».
-Отвечай is_question = true только на вопросы по теме занятия или разговора, на которые нужен содержательный ответ.
-Если это вопрос — в поле question верни его полную самодостаточную формулировку с учётом контекста, \
-на языке оригинала. Иначе is_question = false и пустой question.
+Нужны только вопросы по теме занятия или разговора, на которые нужен содержательный ответ.
 """
 
 # Важные фразы в речи лектора — выделяются в конспекте урока
@@ -447,10 +445,14 @@ SCHEMA: tuple[Section, ...] = (
                 "вважаються можливим питанням до вас, а розпізнавання мовлення правильніше пише ім'я.",
                 "What people call you, comma-separated: “Alex, Sasha”. A phrase with your name and the next one are "
                 "treated as a possible question to you, and speech recognition spells the name better.")),
-        Field("context_seconds", 120, T("Контекст разговора, с", "Контекст розмови, с", "Conversation context, s"),
-              T("Сколько последней речи отправлять вместе с вопросом.", "Скільки останнього мовлення надсилати разом із питанням.",
-                "How much recent speech to send with the question."),
-              min=15, max=600, step=15),
+        Field("memory_minutes", 40, T("Память лекции, мин", "Пам'ять лекції, хв", "Lecture memory, min"),
+              T("Сколько последней речи учитывать в ответе. Claude видит не больше 10 минут, чтобы вопросы не дорожали; "
+                "проверка «это вопрос?» — тоже 10. После длинного перерыва память начинается заново.",
+                "Скільки останнього мовлення враховувати у відповіді. Claude бачить не більше 10 хвилин, щоб питання не "
+                "дорожчали; перевірка «це питання?» — теж 10. Після довгої перерви пам'ять починається заново.",
+                "How much recent speech an answer takes into account. Claude sees at most 10 minutes, to keep questions "
+                "cheap; so does the “is it a question?” check. After a long break the memory starts over."),
+              min=2, max=60, step=1),
     )),
     Section("screenshot", T("Скриншот", "Скриншот", "Screenshot"), (
         Field("enabled", True, T("Прикладывать скриншот", "Додавати скриншот", "Attach a screenshot"),
@@ -662,6 +664,11 @@ SCHEMA: tuple[Section, ...] = (
               )),
         Field("x", 0, T("X", "X", "X"), kind="hidden"),
         Field("y", 0, T("Y", "Y", "Y"), kind="hidden"),
+        Field("collapsed", False, T("Свернуть неактивные кнопки панели", "Згорнути неактивні кнопки панелі",
+                                    "Collapse inactive toolbar buttons"),
+              T("На панели остаются «Спросить сейчас» и то, что включено. Переключает и стрелка на самой панели.",
+                "На панелі лишаються «Запитати зараз» і те, що ввімкнено. Перемикає і стрілка на самій панелі.",
+                "Only “Ask now” and whatever is on stay on the toolbar. The arrow on the toolbar toggles it too.")),
         Field("margin", 24, T("Отступ от края экрана, px", "Відступ від краю екрана, px", "Margin from the screen edge, px"),
               min=0, max=200, step=4),
         Field("font_size", 11, T("Размер шрифта, pt", "Розмір шрифту, pt", "Font size, pt"),
@@ -760,13 +767,15 @@ SCHEMA: tuple[Section, ...] = (
     Section("hotkeys", T("Горячие клавиши", "Гарячі клавіші", "Hotkeys"), (
         _hotkey("toggle", "ctrl+alt+h", T("Показать / скрыть строку состояния", "Показати / сховати рядок стану",
                                           "Show / hide the status window")),
-        _hotkey("ask", "ctrl+alt+a", T("Спросить вручную (скриншот + последние реплики)",
-                                       "Запитати вручну (скриншот + останні репліки)",
-                                       "Ask manually (screenshot + recent speech)")),
+        _hotkey("ask", "ctrl+alt+a", T("Спросить сейчас: список последних предложений",
+                                       "Запитати зараз: список останніх речень",
+                                       "Ask now: list of the latest sentences")),
         _hotkey("chat", "ctrl+alt+t", T("Спросить текстом (окно для вопроса)", "Запитати текстом (вікно для питання)",
                                         "Ask in writing (question window)")),
         _hotkey("clear", "ctrl+alt+x", T("Закрыть последнее окно ответа", "Закрити останнє вікно відповіді",
                                          "Close the latest answer window")),
+        _hotkey("reopen", "ctrl+alt+z", T("Вернуть закрытое окно ответа", "Повернути закрите вікно відповіді",
+                                          "Reopen the closed answer window")),
         _hotkey("pause", "ctrl+alt+p", T("Пауза / продолжить", "Пауза / продовжити", "Pause / resume")),
         _hotkey("move", "ctrl+alt+m", T("Двигать и растягивать окно (вкл / выкл)", "Рухати й розтягувати вікно (увімк / вимк)",
                                         "Move and resize the window (on / off)")),
@@ -874,6 +883,12 @@ def _migrate(data: dict) -> None:
     early = data.get("detector", {}).get("early_answer")
     if isinstance(early, bool):
         data["detector"]["early_answer"] = "always" if early else "never"
+    # Новая клавиша не отбирает сочетание, которое человек уже назначил другому действию
+    hotkeys = data.get("hotkeys", {})
+    if hotkeys and "reopen" not in hotkeys:
+        same = set(DEFAULTS["hotkeys"]["reopen"].split("+"))
+        if any(set(str(combo).lower().replace(" ", "").split("+")) == same for combo in hotkeys.values()):
+            hotkeys["reopen"] = ""
     overlay = data.get("overlay", {})
     if "answers" not in data and "max_height_ratio" in overlay:
         data["answers"] = {"height": overlay.pop("height", 0), "max_height_ratio": overlay.pop("max_height_ratio")}

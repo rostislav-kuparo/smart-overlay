@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from . import context_files, group_notes
-from .config import MODEL_LANGUAGE_NAMES, active_preset
+from .config import MODEL_LANGUAGE_NAMES, active_preset, visible_presets
 from .context_files import TEXT, ContextFile, estimate_tokens
 from .retrieval import FragmentIndex, format_fragments
 from .usage import Usage
@@ -27,9 +27,42 @@ QUESTION_MARK = "Вопрос:"  # так конвейер подписывае�
 
 UsageCallback = Callable[[Usage], None]
 
+# Эти правила — не в редактируемых инструкциях: они описывают то, что программа присылает и ждёт в ответ
+LECTURE_RULES = """\
+Расшифровка — ход занятия или разговора до этого момента. Реплика, на которую нужно ответить, отмечена «>>>»; строки \
+после неё прозвучали позже и могут уточнять вопрос.
+- Сначала пойми по ходу занятия, что именно спрашивают: формулировка могла потерять, о чём речь («а це що таке?»), \
+или исказиться при распознавании. Подставляй подходящее по теме и похожее по звучанию.
+- Понимай термины так, как их ввели на этом занятии: используй те же определения, классификации и примеры, а не \
+бытовое значение слова.
+- Если идёт задача или пример, восстанови полное условие из предыдущих реплик.
+- Первая строка — точный короткий ответ, который можно сразу произнести. Молча проверь, что остальной текст ей не \
+противоречит.
+- Скриншот учитывай, только если он относится к вопросу. Нужного чертежа или условия не видно — скажи это прямо и \
+не угадывай."""
+
+CHECK_RULES = """\
+До последней реплики дан ход занятия. Сначала определи topic — о чём речь прямо сейчас, одной строкой.
+kind — что за реплика отмечена «>>>» (если выше сказано «is_question = true», это kind = content, иначе — другой kind):
+- content — вопрос или задание по содержанию занятия либо разговора, на которые слушатель мог бы ответить: \
+определение, пример, разбор слова или задачи, следующий шаг решения. Сюда же короткие вопросы, понятные только по \
+ходу занятия: «що ще?», «а це що?», «чому три?», «в чому сутність?».
+- organizational — посещаемость, оценки, сдача и оформление работ, что и как сделать в контрольной или тесте, варианты, \
+сроки, ссылки, доступ, связь, личные дела. Даже если упомянут предмет: «завдання 11 робити чи ні?» — organizational.
+- rhetorical — говорящий сам отвечает в этой же реплике либо комментирует свои действия («що я маю тут будувати? \
+Я маю відкласти…», «чому ми на це звертаємо увагу?»), проверяет внимание («пам'ятаєте?») или диктует.
+- unfinished — вопрос начат, но фраза оборвалась на середине, или это вступление («можна питання задати?»).
+- none — не вопрос, шум, обрывок без смысла.
+question — для content и organizational: полная самодостаточная формулировка на языке оригинала. Замени «це», «їх», \
+«тут», «цей термін» на то, о чём речь; если спрашивают о части слова, выражения или классификации — назови их. \
+Собери условие, продиктованное по частям, исправь явные ошибки распознавания по теме. Не отвечай на вопрос. Для \
+остальных kind — пустая строка."""
+
 
 class QuestionCheck(BaseModel):
-    is_question: bool
+    topic: str  # о чём сейчас речь: поле первое, чтобы модель сначала разобралась в этом, а потом решала остальное
+    subject: str  # предмет из списка пользователя, к которому относится занятие; пусто — ни к одному или неясно
+    kind: Literal["content", "organizational", "rhetorical", "unfinished", "none"]
     question: str
     repeats_recent: bool  # тот же вопрос, что недавно уже задавали (повтор или переформулировка)
     difficulty: Literal["easy", "medium", "hard"]  # по ней Claude в режиме «авто» выбирает модель
@@ -39,16 +72,39 @@ class Question(str):
     """Формулировка вопроса от модели проверки и то, насколько он сложный."""
 
     level = ""
+    subject = ""  # предмет, к которому модель отнесла занятие
 
     @classmethod
-    def of(cls, text: str, level: str) -> "Question":
+    def of(cls, text: str, level: str, subject: str = "") -> "Question":
         question = cls(text)
         question.level = level
+        question.subject = subject
         return question
 
 
 class Repeat(Question):
     """Вопрос, который модель проверки сочла повтором недавнего: отвечать на него ещё раз не нужно."""
+
+
+class Aside(Question):
+    """Вопрос не по содержанию: посещаемость, оценки, сдача работ. Сами не отвечаем, но выбрать его вручную можно."""
+
+
+class Unfinished(Question):
+    """Фраза оборвалась на середине или это вступление («можна питання?»): сам вопрос — в следующей."""
+
+
+class Request(str):
+    """Запрос на ответ. query — по каким словам искать фрагменты в материалах: сам вопрос и пара реплик перед ним.
+    Искать по всей лекции нельзя: случайные слова разговора вытесняют нужные."""
+
+    query = ""
+
+    @classmethod
+    def of(cls, text: str, query: str) -> "Request":
+        request = cls(text)
+        request.query = query
+        return request
 
 
 HARD = re.compile(
@@ -72,10 +128,16 @@ def guess_level(question: str | None, screenshot: bool = False) -> str:
 
 
 def check_result(result) -> str | None:
-    """Ответ модели проверки → формулировка вопроса, Repeat(формулировка) или None (не вопрос)."""
-    if not isinstance(result, QuestionCheck) or not result.is_question or not result.question.strip():
+    """Ответ модели проверки → Question, Repeat, Aside, Unfinished или None (не вопрос или риторический)."""
+    if not isinstance(result, QuestionCheck):
         return None
-    return (Repeat if result.repeats_recent else Question).of(result.question.strip(), result.difficulty)
+    text = result.question.strip()
+    if result.kind == "unfinished":
+        return Unfinished.of(text or "…", "")
+    if result.kind not in ("content", "organizational") or not text:
+        return None
+    kind = Aside if result.kind == "organizational" else Repeat if result.repeats_recent else Question
+    return kind.of(text, result.difficulty, result.subject.strip())
 
 
 @dataclass
@@ -94,8 +156,10 @@ class ContextPack:
     def fragments_for(self, request: str) -> str:
         if self.index is None:
             return ""
-        question = request.rpartition(QUESTION_MARK)[2]
-        query = f"{request}\n{question}\n{question}"  # слова самого вопроса важнее слов из расшифровки
+        query = getattr(request, "query", "")
+        if not query:
+            question = request.rpartition(QUESTION_MARK)[2]
+            query = f"{request}\n{question}\n{question}"  # слова самого вопроса важнее слов из расшифровки
         return format_fragments(self.index.search(query, self.budget_tokens))
 
 
@@ -154,6 +218,15 @@ def build_pack(cfg: dict, name: str = "") -> ContextPack:
     )
 
 
+def _subject_rule(cfg: dict) -> str:
+    names = [p["name"] for p in visible_presets(cfg)]
+    if len(names) < 2:
+        return "\n\nsubject — всегда пустая строка."
+    return ("\n\nsubject — к какому предмету относится то, о чём сейчас говорят: точное название из списка "
+            + ", ".join(f"«{name}»" for name in names) + ". Решай по содержанию речи, а не по тому, какой предмет указан "
+            "выше. Не подходит ни один или неясно — пустая строка.")
+
+
 def build_instructions(cfg: dict, pack: ContextPack | None = None) -> tuple[str, str]:
     """Системные инструкции (ответ, проверка) с учётом пресета, его файлов, имени пользователя и языка ответа."""
     context = ""
@@ -163,7 +236,7 @@ def build_instructions(cfg: dict, pack: ContextPack | None = None) -> tuple[str,
             f"\n\nКонтекст задачи от пользователя (предмет «{preset['name']}»). "
             f"Учитывай его, чтобы быстрее понять, о чём идёт речь:\n{preset['context']}"
         )
-    answer = f"{cfg['prompts']['answer']}\n{MATH_RULE}{context}"
+    answer = f"{cfg['prompts']['answer']}\n{MATH_RULE}\n\n{LECTURE_RULES}{context}"
     if pack and pack.whole:
         answer += (
             "\n\nК запросу приложены файлы пользователя: " + ", ".join(f"«{f.name}»" for f in pack.whole)
@@ -173,7 +246,8 @@ def build_instructions(cfg: dict, pack: ContextPack | None = None) -> tuple[str,
         answer += (
             "\n\nУ пользователя есть материалы: " + ", ".join(f"«{name}»" for name in pack.searched)
             + ". Из них к запросу приложены только фрагменты, найденные по словам вопроса. Если они подходят — "
-            "опирайся на них; если нет — отвечай по своим знаниям и не выдумывай, что «в материалах сказано»."
+            "опирайся на них; если нет — отвечай по своим знаниям и не выдумывай, что «в материалах сказано». Это "
+            "материалы прошлых занятий: если они расходятся с тем, что говорят сейчас, важнее сказанное сейчас."
         )
     language = cfg["language"]["answer"]
     if language in MODEL_LANGUAGE_NAMES:
@@ -181,13 +255,21 @@ def build_instructions(cfg: dict, pack: ContextPack | None = None) -> tuple[str,
             f"\n\nВАЖНО: всегда отвечай на языке «{MODEL_LANGUAGE_NAMES[language]}» — "
             "независимо от языка вопроса и расшифровки."
         )
-    check = cfg["prompts"]["check"] + context + (
+    elif (spoken := cfg["language"]["speech"]) in MODEL_LANGUAGE_NAMES:
+        answer += (
+            f"\n\nЯзык ответа — язык вопроса. Занятие идёт на языке «{MODEL_LANGUAGE_NAMES[spoken]}»: если вопрос прозвучал "
+            "на занятии или его язык неясен, отвечай на нём — эти инструкции и скриншот на другом языке ничего не меняют."
+        )
+    check = cfg["prompts"]["check"] + context + "\n\n" + CHECK_RULES + _subject_rule(cfg) + (
         "\n\nСтроки, начинающиеся с «+++», — то, что прозвучало сразу после реплики «>>>». Если в них говорящий сам "
         "отвечает на свой вопрос, раскрывает термин или просто продолжает рассказ — это риторический вопрос лектора: "
-        "is_question = false. Если он ждёт ответа от слушателей («хто скаже?», «ну?», обращение по имени) — это вопрос."
+        "kind = rhetorical. Если он ждёт ответа от слушателей («хто скаже?», «ну?», обращение по имени) или продолжение "
+        "только уточняет вопрос — это вопрос: учти уточнение в формулировке."
         "\n\nЕсли в начале сообщения есть список «Недавно уже ответили на вопросы» и последняя реплика задаёт тот же "
         "вопрос — дословный повтор или переформулировка того же по смыслу другими словами, — верни repeats_recent = "
-        "true. Если это уточнение, другой аспект темы или новый вопрос — repeats_recent = false. Без списка — всегда false."
+        "true. Если это уточнение, другой аспект темы, другой термин или новый вопрос — repeats_recent = false. Тоже false, "
+        "если вопрос задают снова с подсказкой или новым условием, просят проще или подробнее либо прошлый ответ не "
+        "подошёл: тогда нужен новый ответ, а подсказку включи в формулировку. Без списка — всегда false."
         "\n\ndifficulty — насколько трудно дать верный ответ. easy: определение, факт, дата, имя, перевод слова. medium: "
         "объяснить, сравнить, привести примеры, рассуждение в пару шагов. hard: задача с вычислениями, доказательство, "
         "код, анализ в несколько шагов, редкая или спорная тема. Сомневаешься — выбирай сложнее. Не вопрос — easy."
@@ -196,7 +278,7 @@ def build_instructions(cfg: dict, pack: ContextPack | None = None) -> tuple[str,
         check += (
             "\n\nСлушателя (пользователя программы) зовут: " + ", ".join(f"«{n}»" for n in names)
             + ". Распознавание может написать имя с ошибкой. Если к нему обращаются по имени с вопросом или "
-            "просьбой — в этой реплике или в следующей после обращения — это вопрос к нему: is_question = true."
+            "просьбой по существу — в этой реплике или в следующей после обращения — это вопрос к нему: kind = content."
         )
     return answer, check
 

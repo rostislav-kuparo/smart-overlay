@@ -13,22 +13,27 @@
 import itertools
 import logging
 import queue
+import re
 import threading
 import time
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from difflib import SequenceMatcher
 
 from PySide6.QtCore import QObject, Signal
 
 from . import answer_bank, autosetup, hardware, lecture, models
 from .audio import LoopbackCapture, PhraseSegmenter, SileroVAD
-from .config import active_preset
+from .config import active_preset, visible_presets
 from .detector import looks_like_question, mentions_name, name_stems
 from .history import HistoryStore
 from .i18n import msg
-from .llm import PROVIDER_NAMES, Repeat, guess_level, make_client, other_provider, provider, resolve_api_key, user_names
+from .llm import (
+    PROVIDER_NAMES, QUESTION_MARK, Aside, Question, Repeat, Request, Unfinished, guess_level, make_client, other_provider, provider,
+    resolve_api_key, user_names,
+)
 from .screenshot import grab_screen, to_jpeg
 from .transcriber import JOIN_GAP_S, WINDOW_S, Transcriber
 from .usage import Usage, UsageStore, format_cost, format_tokens
@@ -51,6 +56,14 @@ WINDOW_ENOUGH_S = 20
 WINDOW_WAIT_S = 25
 LOADING_LIMIT_S = 3600  # дольше модель не скачивают и не загружают: это уже зависание, обновлению оно не помеха
 BACKLOG_WARN_S = 90  # распознавание отстало от речи настолько — сказать об этом во время записи
+CHECK_MEMORY_S = 600  # столько хода занятия видит проверка вопроса
+CLAUDE_MEMORY_S = 600  # …и ответ Claude: каждая лишняя минута лекции — деньги за каждый вопрос
+KEEP_SPEECH_S = 3600  # дольше речь в памяти не держим
+BREAK_S = 900  # молчали дольше — началось другое занятие: прежнее в контекст не берём
+UNFINISHED_WAIT_S = 8  # сколько ждать конец оборвавшегося вопроса
+PICK_LIMIT = 10  # сколько последних предложений показывать по кнопке «Спросить сейчас»
+SUBJECT_VOTES = 3  # столько вопросов подряд не по выбранному предмету — предлагаем сменить его
+GIVEN_ANSWERS_S = 900  # недавние ответы программы, которые видит следующий ответ
 REMEMBERED_ANSWERS = 50  # столько последних вопросов можно переспросить у другой модели
 
 # Номера ответов общие для всех конвейеров: после перезапуска (смена настроек) хвост старого ответа
@@ -62,6 +75,13 @@ _running: dict[int, threading.Event] = {}
 
 def _ms_since(moment: float) -> int:
     return int((time.monotonic() - moment) * 1000)
+
+
+def new_answer_id() -> int:
+    return next(_answer_ids)
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 def cancel_answer(answer_id: int) -> None:
@@ -134,6 +154,7 @@ class Events(QObject):
     answer_done = Signal(int, str)  # номер ответа, расход токенов и примерная цена
     answer_failed = Signal(int, str)  # номер ответа, текст ошибки
     hotkey = Signal(str)
+    subject_hint = Signal(str)  # id предмета: говорят, похоже, о нём, а выбран другой
 
 
 class LimitReached(RuntimeError):
@@ -149,8 +170,12 @@ class Pipeline:
         self._events = events
         self._history = history
         self._phrases: queue.Queue = queue.Queue()
+        # Что говорили: (когда распознано, текст). При перезапуске конвейера достаётся преемнику вместе с замком
         self._recent: deque[tuple[float, str]] = deque()
         self._recent_lock = threading.Lock()
+        self._answered: set[float] = set()  # моменты фраз, на которые уже ответили, — для списка предложений
+        self._given: deque[tuple[float, str, str]] = deque(maxlen=5)  # недавние ответы: когда, вопрос, суть
+        self._subject_votes: deque[str] = deque(maxlen=SUBJECT_VOTES)
         self._workers = ThreadPoolExecutor(max_workers=ASK_WORKERS, thread_name_prefix="ask")
         self._shots = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shot")
         self._stop = threading.Event()
@@ -191,6 +216,7 @@ class Pipeline:
     # ---------- управление ----------
 
     def start(self) -> None:
+        self._restore_speech()
         self._asr_thread = threading.Thread(target=self._run_asr, name="asr", daemon=True)
         self._asr_thread.start()
 
@@ -198,6 +224,11 @@ class Pipeline:
         """successor — конвейер с новыми настройками (ещё не запущенный): очередь нераспознанных фраз переходит ему,
         иначе перезапуск посреди урока терял бы речь."""
         self._successor = successor
+        if successor is not None:  # память о занятии общая: последнюю фразу этот конвейер ещё договорит в неё же
+            successor._recent, successor._recent_lock = self._recent, self._recent_lock
+            successor._answered, successor._given, successor._asked = self._answered, self._given, self._asked
+            with self._questions_lock:
+                successor._questions, successor._questions_seq = deque(self._questions, RECENT_QUESTIONS_MAX), self._questions_seq
         self._stop.set()
         self._workers.shutdown(wait=False, cancel_futures=True)
         self._shots.shutdown(wait=False, cancel_futures=True)
@@ -318,8 +349,45 @@ class Pipeline:
         return msg("status.listening"), "ok"
 
     def ask_now(self) -> None:
-        """Ручной запрос по горячей клавише: последний вопрос из разговора или то, что на экране."""
+        """Ручной запрос: последний вопрос из разговора или то, что на экране."""
         self._workers.submit(self._answer, None, kind="manual")
+
+    def recent_sentences(self, limit: int = PICK_LIMIT) -> list[dict]:
+        """Последние предложения, новые сверху, — из них выбирают, на что ответить.
+
+        [{"moment": фраза, "text", "time", "question": похоже на вопрос, "answered": на эту фразу уже отвечали}]
+        """
+        offset = time.time() - time.monotonic()
+        found: list[dict] = []
+        for moment, phrase in self._speech(CHECK_MEMORY_S):
+            for number, text in enumerate(part for part in _SENTENCE_END.split(phrase.strip()) if part):
+                # Распознавание режет речь по паузам: предложение без точки в конце продолжается в следующей фразе
+                if not number and found and found[-1]["text"][-1] not in ".!?…" and len(found[-1]["text"]) < 200:
+                    text = f"{found.pop()['text']} {text}"
+                found.append({"moment": moment, "text": text})
+        found = [item for item in found if len(item["text"].split()) > 1 or "?" in item["text"]][-limit:]
+        return [{**item, "time": datetime.fromtimestamp(item["moment"] + offset).strftime("%H:%M"),
+                 "question": looks_like_question(item["text"]), "answered": item["moment"] in self._answered}
+                for item in reversed(found)]
+
+    def ask_sentence(self, moment: float, text: str) -> Future | None:
+        """Отвечает на предложение, выбранное из recent_sentences(), — с тем, что сказали до и после него."""
+        return self._workers.submit(self._answer_sentence, moment, text)
+
+    def _answer_sentence(self, moment: float, text: str) -> None:
+        with self._recent_lock:
+            heard = next((phrase for at, phrase in self._recent if at == moment), text)
+        self._answered.add(moment)
+        self._remember_question(text)
+        # Снимок — только то, что показывают на занятии: вопрос уже выбран, посторонние окна только сбили бы
+        self._answer(text, kind="manual", heard=heard, screenshot=self._grab_share(), grab=False, picked=True)
+
+    def renew_answer(self, answer_id: int) -> int:
+        """Новый номер для вернувшегося окна ответа: переспросить из него можно, как из прежнего."""
+        renewed = new_answer_id()
+        if (asked := self._asked.get(answer_id)) is not None:
+            self._asked[renewed] = asked
+        return renewed
 
     def ask_text(self, text: str) -> Future | None:
         """Вопрос, набранный вручную (окно чата). «3» или «вопрос 3» — готовый ответ из банка, если он есть."""
@@ -344,7 +412,7 @@ class Pipeline:
         if asked is None:
             return None
         return self._workers.submit(self._answer, asked["question"], kind="reask", heard=asked["heard"],
-                                    context=asked["lines"], screenshot=asked["screenshot"], grab=False, service=name)
+                                    context=asked["short"] if name == "claude" else asked["lines"], screenshot=asked["screenshot"], grab=False, service=name)
 
     def bank_questions(self) -> list[dict]:
         """Вопросы банка активного пресета с готовыми ответами — подсказки в окне чата."""
@@ -363,7 +431,7 @@ class Pipeline:
         phrase = self._history.phrase(phrase_id)
         if phrase is None:
             return None
-        context = self._history.context_before(phrase, self._cfg["detector"]["context_seconds"])
+        context = self._history.context_before(phrase, CHECK_MEMORY_S)
         return self._workers.submit(
             self._answer, phrase["text"], kind="reask", heard=phrase["text"], context=context,
             phrase_id=phrase_id, grab=False,
@@ -648,6 +716,8 @@ class Pipeline:
                                 context=lines, phrase_id=phrase_id)
                 return
             self._remember_question(hit.item.question)
+            if heard_at is not None:
+                self._answered.add(heard_at)
             self._answer_from_bank(hit, ended_at, kind="auto", heard=heard, lines=lines, phrase_id=phrase_id)
             return
         shot = self._shots.submit(self._grab_share)  # снимок делается, пока модель проверяет вопрос
@@ -670,7 +740,8 @@ class Pipeline:
             if not getattr(client, "auto", False) and (
                     mode == "always" or (mode == "gemini" and client.provider == "gemini")):
                 # Ответ готовится, пока идёт проверка: если это вопрос, первые слова уже в пути
-                early = EarlyAnswer(client, self._build_request(heard, lines), shot)
+                early = EarlyAnswer(client, self._build_request(
+                    heard, self._recent_lines(self._memory_s(client.provider)) or lines, heard, self._given_answers()), shot)
             checker = self._checker(client)
             recent, seen = self._recent_questions()
             transcript = self._check_transcript(lines, recent)
@@ -686,7 +757,23 @@ class Pipeline:
                 return
             check_ms = _ms_since(started)
             log.info("Проверка вопроса за %.2f c → %s", check_ms / 1000, question or "не вопрос")
-            if question and (after := self._continuation(ended_at, heard_at)):
+            self._note_subject(question)
+            if isinstance(question, Unfinished):
+                # Вопрос оборвался на паузе или это вступление к нему: ждём следующую фразу и проверяем вместе с ней
+                if early is not None:
+                    early.close()
+                    early = None
+                question = None
+                if after := self._next_phrases(heard_at, UNFINISHED_WAIT_S, ended_at):
+                    lines = [*lines[:-1], " ".join([heard, *after])]  # и сверка с повторами ниже — по целому вопросу
+                    try:
+                        question = checker.check_question(self._check_transcript(lines, recent))
+                    except Exception:
+                        log.exception("Ошибка проверки продолженного вопроса")
+                    log.info("Вопрос с продолжением → %s", question or "не вопрос")
+                    if isinstance(question, Unfinished):
+                        question = None
+            elif question and not isinstance(question, Aside) and (after := self._continuation(ended_at, heard_at)):
                 # Говорящий не стал ждать ответа: возможно, это риторический вопрос — перепроверяем с продолжением
                 log.info("После вопроса говорящий продолжил: %s", " / ".join(after))
                 if early is not None:
@@ -696,12 +783,23 @@ class Pipeline:
                     question = checker.check_question(transcript + "".join(f"\n+++ {line}" for line in after))
                 except Exception:
                     log.exception("Ошибка перепроверки вопроса")
+                if isinstance(question, Unfinished):
+                    question = None
                 log.info("Перепроверка с продолжением → %s", question or "риторический, не отвечаю")
+            if isinstance(question, Aside):
+                if early is not None:
+                    early.close()
+                log.info("Организационный вопрос — сам не отвечаю")
+                self._log_event(status="organizational", question=question, check_ms=check_ms, model=checker.check_model,
+                                **record)
+                return
             if not question:
                 if early is not None:
                     early.close()
                 self._log_event(status="not_question", check_ms=check_ms, model=checker.check_model, **record)
                 return
+            if isinstance(question, Repeat) and not recent:  # недавних вопросов нет — повторять нечего, модель ошиблась
+                question = Question.of(question, question.level, question.subject)
             if not isinstance(question, Repeat) and (newer := self._recent_questions(after=seen)[0]):
                 # Пока шла проверка, подтвердился другой вопрос (преподаватель повторил его почти сразу) —
                 # сверяем с ним по смыслу
@@ -711,14 +809,15 @@ class Pipeline:
                     log.exception("Ошибка сверки с только что заданным вопросом")
                 else:
                     question = Repeat(question) if isinstance(again, Repeat) or not again else question
-        if isinstance(question, Repeat) or self._is_repeat(question):
+        if isinstance(question, Repeat) or not self._claim_question(question):
             if early is not None:
                 early.close()
             log.info("Повтор недавнего вопроса — пропускаю")
             self._log_event(status="repeat", question=question, check_ms=check_ms, **record)
             return
+        if heard_at is not None:
+            self._answered.add(heard_at)
         self._addressed_until = 0.0  # на обращение ответили — дальше снова ждём вопросительных слов
-        self._remember_question(question)
         # Без раннего ответа контекст берём свежий: пока шла проверка, могло прийти продолжение вопроса.
         self._answer(question, ended_at, kind="auto", heard=heard, check_ms=check_ms, phrase_id=phrase_id,
                      screenshot=shot.result(), grab=False, early=early, level=getattr(question, "level", ""))
@@ -732,14 +831,35 @@ class Pipeline:
             time.sleep(min(left, 0.05))
         if self._last_onset <= ended_at:
             return []
-        deadline = time.monotonic() + CONTINUATION_TIMEOUT_S
-        while time.monotonic() < deadline and not self._stop.is_set():
+        return self._next_phrases(heard_at, CONTINUATION_TIMEOUT_S) or ["(говорящий продолжает говорить без паузы)"]
+
+    def _next_phrases(self, heard_at: float | None, timeout: float, ended_at: float | None = None) -> list[str]:
+        """Фразы, сказанные после этой; если их ещё нет — ждёт первую. ended_at — когда кончилась эта: если после неё уже
+        заговорили снова, ждём, пока новая фраза договорится и распознается."""
+        deadline = time.monotonic() + timeout
+        speaking = False
+        while heard_at is not None and not self._stop.is_set():
             with self._recent_lock:
                 after = [text for moment, text in self._recent if moment > heard_at]
-            if after:
+            if not speaking and ended_at is not None and self._last_onset > ended_at:
+                speaking = True
+                deadline += self._cfg["audio"]["max_phrase_s"]
+            if after or time.monotonic() >= deadline:
                 return after
             time.sleep(0.1)
-        return ["(говорящий продолжает говорить без паузы)"]
+        return []
+
+    def _note_subject(self, question) -> None:
+        """Несколько вопросов подряд — о другом предмете, чем выбран: материалы берутся не те, предлагаем сменить."""
+        name = getattr(question, "subject", "")
+        if not name or isinstance(question, Aside):
+            return
+        self._subject_votes.append(name)
+        preset = next((p for p in visible_presets(self._cfg) if p["name"] == name), None)
+        if preset is not None and preset["id"] != self._cfg["presets"]["active"] \
+                and len(self._subject_votes) == SUBJECT_VOTES and set(self._subject_votes) == {name}:
+            self._subject_votes.clear()
+            self._events.subject_hint.emit(preset["id"])
 
     def _recent_questions(self, after: int = 0) -> tuple[list[str], int]:
         """Недавние вопросы (с номером больше after) и номер последнего — для сверки с повторами."""
@@ -750,8 +870,11 @@ class Pipeline:
 
     def _remember_question(self, question: str) -> None:
         with self._questions_lock:
-            self._questions_seq += 1
-            self._questions.append((self._questions_seq, time.monotonic(), str(question)))
+            self._add_question(question)
+
+    def _add_question(self, question: str) -> None:
+        self._questions_seq += 1
+        self._questions.append((self._questions_seq, time.monotonic(), str(question)))
 
     @staticmethod
     def _check_transcript(lines: list[str], recent: list[str]) -> str:
@@ -760,13 +883,17 @@ class Pipeline:
             return transcript
         return "Недавно уже ответили на вопросы:\n" + "\n".join(f"* {q}" for q in recent) + "\n\n" + transcript
 
-    def _is_repeat(self, question: str) -> bool:
-        """Дословный повтор недавнего вопроса — без модели, по сходству текста."""
+    def _claim_question(self, question: str) -> bool:
+        """Запоминает вопрос как отвечаемый; False — на такой же (по сходству текста) только что начали отвечать.
+        Одним действием: две половины одного вопроса проверяются в разных потоках и заканчивают почти разом."""
         now = time.monotonic()
         with self._questions_lock:
-            recent = [text for _, moment, text in self._questions if now - moment < REPEAT_WINDOW_S]
-        return any(SequenceMatcher(None, previous.lower(), question.lower()).ratio() >= REPEAT_SIMILARITY
-                   for previous in recent)
+            if any(now - moment < REPEAT_WINDOW_S
+                   and SequenceMatcher(None, text.lower(), question.lower()).ratio() >= REPEAT_SIMILARITY
+                   for _, moment, text in self._questions):
+                return False
+            self._add_question(question)
+            return True
 
     def _answer(
         self,
@@ -784,12 +911,13 @@ class Pipeline:
         service: str | None = None,
         typed: bool = False,
         level: str = "",
+        picked: bool = False,
     ) -> None:
         question = str(question) if question else question
-        lines = context if context is not None else self._recent_lines()
+        lines = context if context is not None else self._recent_lines(CHECK_MEMORY_S)
         # Банк ответов: на вопрос из заранее загруженного списка ответ уже готов. Кнопка «другая модель» (service)
         # — это просьба спросить модель, банк тогда не смотрим.
-        texts = (question or (lines[-1] if lines else ""), heard)
+        texts = (question or (lines[-1] if lines else ""), "" if picked else heard)  # выбрали предложение, а не всю фразу
         if service is None and (hit := self._bank_hit(*texts, bare_numbers=typed)) is not None:
             if early is not None:
                 early.close()
@@ -814,6 +942,9 @@ class Pipeline:
                 early.close()
             self._log_event(status="error", error=self._ai_error, **record)
             return
+        short = lines
+        if context is None:  # в историю идут последние минуты, а модели — столько лекции, сколько ей по карману
+            lines = self._recent_lines(self._memory_s(client.provider))
         answer_id = next(_answer_ids)
         cancelled = _running[answer_id] = threading.Event()
 
@@ -821,7 +952,9 @@ class Pipeline:
             screenshot = self._grab_screenshot()
         if getattr(client, "auto", False):
             client = client.for_level(level or guess_level(question or heard, screenshot is not None))
-        self._asked[answer_id] = {"question": question, "heard": heard, "lines": lines, "screenshot": screenshot}
+        # short — ход занятия для Claude, если переспросят у него: не длиннее, чем он видит сам
+        self._asked[answer_id] = {"question": question, "heard": heard, "lines": lines, "short": short,
+                                  "screenshot": screenshot}
         while len(self._asked) > REMEMBERED_ANSWERS:
             self._asked.popitem(last=False)
         event_id = self._log_event(status="answering", model=client.answer_model, **record)
@@ -843,7 +976,8 @@ class Pipeline:
         usage: Usage | None = None
         failed = False
         try:
-            stream = early if early is not None else client.answer(self._build_request(question, lines), screenshot)
+            stream = early if early is not None else client.answer(self._build_request(
+                question, lines, heard, self._given_answers() if kind != "reask" else "", picked), screenshot)
             with closing(stream):
                 for chunk in stream:
                     if isinstance(chunk, Usage):  # последним приходит расход токенов
@@ -851,6 +985,8 @@ class Pipeline:
                         continue
                     if cancelled.is_set():
                         break
+                    if not chunk:  # модель думает, слов ещё нет
+                        continue
                     if wait_ms is None:
                         wait_ms = _ms_since(ended_at if ended_at is not None else started)
                         if ended_at is not None:
@@ -864,6 +1000,9 @@ class Pipeline:
             self._events.answer_failed.emit(answer_id, self._ai_error_text(e, name))
             self._log_update(event_id, status="error", error=str(e), answer="".join(parts), answer_ms=_ms_since(started))
         else:
+            if not cancelled.is_set() and question:
+                gist = next((line.strip() for line in "".join(parts).splitlines() if line.strip()), "")
+                self._given.append((time.monotonic(), question, gist[:300]))
             self._events.answer_done.emit(answer_id, self._usage_text(usage))
             self._log_update(event_id, status="stopped" if cancelled.is_set() else "answered", answer="".join(parts),
                              wait_ms=wait_ms, answer_ms=_ms_since(started))
@@ -897,7 +1036,8 @@ class Pipeline:
                  "номеру" if hit.by == "number" else "тексту", f", сходство {hit.score}" if hit.by == "text" else "")
         answer_id = next(_answer_ids)
         # Переспросить у модели из окна ответа можно и здесь — если готовый ответ не подошёл
-        self._asked[answer_id] = {"question": item.question, "heard": heard, "lines": lines, "screenshot": None}
+        self._asked[answer_id] = {"question": item.question, "heard": heard, "lines": lines, "short": lines,
+                                  "screenshot": None}
         while len(self._asked) > REMEMBERED_ANSWERS:
             self._asked.popitem(last=False)
         event_id = self._log_event(status="answering", model=msg("bank.model"), kind=kind, heard=heard,
@@ -932,16 +1072,37 @@ class Pipeline:
             log.exception("Снимок демонстрации не удался — спрашиваю без него")
             return None
 
-    def _build_request(self, question: str | None, lines: list[str]) -> str:
-        transcript = "\n".join(f"— {line}" for line in lines) or "(пока ничего не распознано)"
+    def _given_answers(self) -> str:
+        """Что программа недавно отвечала — чтобы не противоречить себе и исправиться, если вопрос задают снова."""
+        horizon = time.monotonic() - GIVEN_ANSWERS_S
+        given = [f"* {question} — {gist}" for moment, question, gist in list(self._given) if moment >= horizon]
+        return ("Недавние ответы программы (могли быть неточными: если вопрос задают снова, проверь заново):\n"
+                + "\n".join(given) + "\n\n") if given else ""
+
+    def _memory_s(self, name: str) -> float:
+        """Сколько последней речи отправлять этой модели вместе с вопросом."""
+        wanted = self._cfg["detector"]["memory_minutes"] * 60
+        return min(wanted, CLAUDE_MEMORY_S) if name == "claude" else wanted
+
+    def _build_request(self, question: str | None, lines: list[str], heard: str = "", given: str = "",
+                       picked: bool = False) -> Request:
+        at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i] == heard), None) if heard else None
+        transcript = "\n".join(f"{'>>>' if i == at else '—'} {line}" for i, line in enumerate(lines)) \
+            or "(пока ничего не распознано)"
         if question:
-            task = f"Вопрос: {question}"
+            task = f"{QUESTION_MARK} {question}"
+            if picked:
+                task = ("Пользователь сам выбрал эту реплику: ответь именно на неё. Если это не вопрос по форме — пойми по "
+                        "ходу занятия, что от слушателей хотят, или поясни, о чём в ней речь.\n" + task)
         else:
             task = (
                 "Явный вопрос не выделен. Ответь на последний вопрос из разговора, "
                 "а если его нет — помоги с тем, что видно на скриншоте."
             )
-        return f"Расшифровка последних реплик:\n{transcript}\n\n{task}"
+        end = len(lines) if at is None else at + 1
+        nearby = "\n".join(lines[max(0, end - 3):end])  # пара реплик перед вопросом: в нём самом может быть одно «це»
+        return Request.of(f"Расшифровка последних реплик:\n{transcript}\n\n{given}{task}",
+                          "\n".join([nearby, *[question or ""] * 3]))
 
     def _ai_error_text(self, error: Exception | str, name: str | None = None) -> str:
         return msg("status.ai_error", name=PROVIDER_NAMES[name or provider(self._cfg)], error=error)
@@ -1046,17 +1207,47 @@ class Pipeline:
     # ---------- контекст разговора ----------
 
     def _remember(self, text: str) -> list[str]:
-        """Добавляет фразу в контекст и возвращает его (последняя строка — эта фраза)."""
+        """Добавляет фразу в память и возвращает ход занятия для проверки (последняя строка — эта фраза)."""
+        now = time.monotonic()
         with self._recent_lock:
-            self._recent.append((time.monotonic(), text))
-        return self._recent_lines()
+            if self._recent:  # фразы одного окна распознаются разом, а момент — ещё и номер фразы: он не повторяется
+                now = max(now, self._recent[-1][0] + 1e-6)
+            self._recent.append((now, text))
+            while self._recent[0][0] < now - KEEP_SPEECH_S:
+                self._answered.discard(self._recent.popleft()[0])
+        return self._recent_lines(CHECK_MEMORY_S)
 
-    def _recent_lines(self) -> list[str]:
-        horizon = time.monotonic() - self._cfg["detector"]["context_seconds"]
+    def _speech(self, seconds: float) -> list[tuple[float, str]]:
+        """Фразы за последние seconds, не дальше длинного перерыва — до него было другое занятие."""
+        previous = time.monotonic()
+        horizon = previous - seconds
+        found = []
         with self._recent_lock:
-            while self._recent and self._recent[0][0] < horizon:
-                self._recent.popleft()
-            return [text for _, text in self._recent]
+            for moment, text in reversed(self._recent):
+                if moment < horizon or previous - moment > BREAK_S:
+                    break
+                found.append((moment, text))
+                previous = moment
+        return found[::-1]
+
+    def _recent_lines(self, seconds: float) -> list[str]:
+        return [text for _, text in self._speech(seconds)]
+
+    def _restore_speech(self) -> None:
+        """Программу перезапустили посреди занятия — вспоминаем по истории, о чём шла речь."""
+        if self._recent or not self._cfg["history"]["enabled"]:
+            return
+        try:
+            phrases = self._history.recent_phrases(KEEP_SPEECH_S)
+        except Exception:
+            log.exception("Не удалось прочитать недавнюю речь из истории")
+            return
+        offset = time.time() - time.monotonic()
+        moment = float("-inf")
+        with self._recent_lock:
+            for ts, text in phrases:
+                moment = max(ts - offset, moment + 1e-6)
+                self._recent.append((moment, text))
 
     def _status(self, text: str, kind: str) -> None:
         self._events.status.emit(text, kind)

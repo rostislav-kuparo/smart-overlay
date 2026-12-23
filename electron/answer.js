@@ -8,7 +8,7 @@ const md = window.markdownit({ html: false, linkify: true, breaks: true });
 const $ = (id) => document.getElementById(id);
 const els = {
   question: $("question"), meta: $("meta"), stable: $("stable"), tail: $("tail"), error: $("error"),
-  stop: $("stop"), copy: $("copy"), close: $("close"), reask: $("reask"),
+  copy: $("copy"), close: $("close"), reask: $("reask"),
 };
 
 const ZOOM_LIMITS = [-4, 10];
@@ -27,6 +27,8 @@ const answer = {
   done: false,
   stopped: false,
   usage: "",
+  provider: "", // чья модель отвечает: цвет её тега
+  restored: false, // окно вернули после закрытия: сколько ждали ответа, уже неважно
   fontSize: 11,
   zoom: 0,
   timer: null,
@@ -194,6 +196,9 @@ function updateMeta() {
   const elapsed = (performance.now() - answer.opened) / 1000;
   const s = answer.strings;
   if (answer.stopped) parts.push(s.stopped);
+  else if (answer.restored) {
+    if (answer.usage) parts.push(answer.usage);
+  }
   else if (answer.first === null) {
     if (!answer.done) parts.push(format(s.waiting, { seconds: elapsed.toFixed(1) }));
   } else if (answer.done) {
@@ -208,7 +213,8 @@ function updateMeta() {
   const usage = parts.flatMap((part) => String(part).split(" · ")).filter(Boolean);
   els.meta.replaceChildren(
     ...(time ? [tag(time, "plain")] : []),
-    ...names.filter(Boolean).map((name) => tag(name, "accent")),
+    // последним — название модели: Gemini синий, Claude оранжевый
+    ...names.map((name, index) => name && tag(name, index === names.length - 1 && answer.provider || "accent")).filter(Boolean),
     ...usage.map((part, index) => tag(part, index === 0 && !answer.done && !answer.stopped ? "live" : "plain")),
   );
 }
@@ -218,6 +224,9 @@ function updateMeta() {
 function open(message) {
   if (message.sentAt) answer.opened -= Math.max(0, Date.now() - message.sentAt); // секундомер — с момента вопроса
   answer.strings = message.strings || {};
+  answer.provider = ["gemini", "claude"].includes(message.provider) ? message.provider : "";
+  answer.restored = Boolean(message.restored);
+  document.body.dataset.color = message.color ?? 0;
   answer.meta = Array.isArray(message.meta) ? message.meta : [message.meta || ""];
   if (message.layoutWidth) { // пока окно раскрывается, текст сразу свёрстан по итоговой ширине
     document.body.style.minWidth = `${message.layoutWidth}px`;
@@ -226,23 +235,22 @@ function open(message) {
   els.question.textContent = message.question || "";
   document.title = "Smart Overlay — " + (message.question || "").slice(0, 60);
   const s = answer.strings;
-  els.stop.title = s.stop || "";
   els.copy.title = s.copy || "";
   els.close.title = s.close || "";
   if (message.reask) {
     els.reask.innerHTML = window.ICONS.reask;
     els.reask.append(message.reask);
+    if (message.reaskProvider) els.reask.classList.add(message.reaskProvider);
     els.reask.title = s.reask || "";
     answer.canReask = true;
   }
-  els.stop.hidden = false;
   applyStyle(message.style);
   updateMeta();
-  answer.timer = setInterval(updateMeta, 100);
+  if (!answer.restored) answer.timer = setInterval(updateMeta, 100);
 }
 
 function append(text) {
-  if (answer.stopped || answer.done) return;
+  if (answer.done) return;
   if (!answer.text) {
     answer.first = (performance.now() - answer.opened) / 1000;
     clearInterval(answer.timer);
@@ -254,21 +262,21 @@ function append(text) {
   scheduleRender();
 }
 
-function finish(usage) {
+function finish(usage, stopped) {
   if (answer.done) return;
   answer.done = true;
+  answer.stopped = Boolean(stopped);
   answer.usage = usage || "";
   clearInterval(answer.timer);
   if (answer.frame) cancelAnimationFrame(answer.frame);
   render();
   document.body.classList.add("done");
-  els.stop.hidden = true;
-  els.reask.hidden = !answer.canReask || answer.stopped;
+  els.reask.hidden = !answer.canReask;
   updateMeta();
 }
 
 function fail(error) {
-  if (answer.stopped) return;
+  if (answer.done) return;
   finish("");
   els.error.textContent = error;
   els.error.hidden = false;
@@ -292,7 +300,7 @@ window.overlay.onMessage((message) => {
       document.documentElement.classList.remove("opening");
       break;
     case "append": append(message.text); break;
-    case "finish": finish(message.usage); break;
+    case "finish": finish(message.usage, message.stopped); break;
     case "fail": fail(message.error); break;
     case "style": applyStyle(message.style); break;
     case "scroll": window.scrollBy({ top: message.direction * window.innerHeight * 0.8, behavior: "smooth" }); break;
@@ -334,11 +342,6 @@ function copyAnswer() {
 
 els.close.addEventListener("click", () => window.overlay.send("answer-action", "close"));
 els.copy.addEventListener("click", copyAnswer);
-els.stop.addEventListener("click", () => {
-  answer.stopped = true;
-  finish("");
-  window.overlay.send("answer-action", "stop");
-});
 els.reask.addEventListener("click", () => window.overlay.send("answer-action", "reask"));
 
 window.addEventListener("contextmenu", (event) => {

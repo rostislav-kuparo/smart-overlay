@@ -53,6 +53,7 @@ function handle(message) {
     case "tray": tray.update(message); break;
     case "glass": glass.show(message); break;
     case "chat": statusbar.question(message); break;
+    case "ask": statusbar.ask(message); break;
     case "subject": subject.handle(message); break;
     case "card": card.handle(message); break;
     case "quit": app.quit(); break;

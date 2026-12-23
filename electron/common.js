@@ -106,9 +106,9 @@ function applyStyle(win, style) {
 // иначе Windows заливает неактивное окно серым. Активное окно (настройки, вопрос) ещё и размывает фон.
 const MATERIAL_SUPPORTED = process.platform === "win32" && Number(require("os").release().split(".")[2]) >= 22621;
 const TRANSLUCENT_CSS = `
-  :root { --bg: rgba(18, 18, 22, 0.76) !important; }
-  html { background: transparent !important; }
-  body { background: var(--bg) !important; min-height: 100vh; }
+  :root { --bg: rgba(18, 18, 22, 0.76) !important; --alpha: 0.78 !important; }
+  html { background: var(--window-bg, transparent) !important; } /* свой фон окна есть только у ответов (answer.css) */
+  body { background: var(--body-bg, var(--bg)) !important; min-height: 100vh; }
   /* заголовок, полоса тегов, заголовок окна: свой фон не нужен — общий полупрозрачный под ними тот же,
      а прокручиваемый текст под ними размывается */
   header, footer#meta, body::before { background: transparent !important; backdrop-filter: blur(18px); }

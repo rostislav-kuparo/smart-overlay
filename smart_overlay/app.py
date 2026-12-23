@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal, Slot
@@ -26,6 +27,7 @@ from .llm import PROVIDER_NAMES, other_provider, provider, resolve_api_key
 from .usage import format_cost
 from .pipeline import Events, Pipeline, cancel_answer
 from .settings_server import PACKAGE_DIR, SettingsServer
+from .single_instance import release_lock
 from .setup_flow import RUNNING, SetupFlow, windows_language
 from .telegram_link import TelegramLink
 from .update_link import UpdateLink
@@ -37,6 +39,7 @@ ICON_PATH = PACKAGE_DIR / "assets" / "icon.png"
 HOTKEYS_RESUME_MS = 20_000  # если окно настроек закрыли во время записи сочетания
 HISTORY_PRUNE_MS = 3_600_000  # раз в час удаляем записи старше срока хранения
 CASCADE_STEP, CASCADE_LIMIT = 28, 8  # открытые окна ответов ставятся лесенкой
+CLOSED_ANSWERS = 10  # столько последних закрытых окон ответов можно вернуть
 ELECTRON_RESTARTS = 3  # сколько раз перезапускать упавший Electron, прежде чем сдаться
 MEETING_CHECK_MS = 5000  # как часто смотреть, открыта ли встреча Teams (автостарт записи)
 MEETING_GONE_CHECKS = 2  # встречи нет столько проверок подряд — она закончилась
@@ -60,6 +63,7 @@ class Controller(QObject):
     setup_offered = Signal(str)  # стоит подобрать модель заново: почему (autosetup.offer_reason)
 
     setup: autosetup.SetupFile | None = None
+    mismatch: electron_ui.ElectronCard | None = None
     _demo = False
     _pipeline_held = False  # модель подбирается (setup_flow.py): конвейер есть, но не запущен
 
@@ -81,12 +85,21 @@ class Controller(QObject):
         self.events = Events()
         # Все окна программы — в Electron (electron_ui.py, папка electron): открытые окна ответов, в порядке открытия
         self.answers: dict[int, electron_ui.ElectronAnswer] = {}
+        self._closed_answers: deque[dict] = deque(maxlen=CLOSED_ANSWERS)  # закрытые окна ответов: их можно вернуть
+        self._answer_color = -1  # градиент последнего открытого окна
+        self._ask_items: list[dict] | None = None  # открытый список «На что ответить?»; None — закрыт
         self._electron: electron_ui.ElectronHost | None = None
         if self._electron_host() is None:
+            release_lock()  # пока висит эта ошибка, можно всё починить и запустить снова
             QMessageBox.critical(None, "Smart Overlay", msg("error.no_electron"))
             raise SystemExit(1)
         self.overlay = electron_ui.ElectronStatus(self._electron, cfg["overlay"], self._toolbar_strings())
-        self.overlay.ask_clicked.connect(lambda: self.pipeline.ask_now())
+        self.overlay.ask_clicked.connect(self.toggle_ask)
+        self.overlay.ask_picked.connect(self._on_ask_picked)
+        self.overlay.ask_closed.connect(self._on_ask_closed)
+        self.overlay.reopen_clicked.connect(self.reopen_answer)
+        self.overlay.collapse_clicked.connect(
+            lambda: self._set_setting("overlay", "collapsed", not self.store.get()["overlay"]["collapsed"]))
         self.overlay.chat_clicked.connect(self.open_chat)
         self._electron.event.connect(self._on_electron_event)
         self.overlay.glass_clicked.connect(lambda: self.glass.toggle())
@@ -111,6 +124,12 @@ class Controller(QObject):
         self.events.answer_done.connect(lambda answer_id, usage: self._with_answer(answer_id, "finish", usage))
         self.events.answer_failed.connect(lambda answer_id, error: self._with_answer(answer_id, "fail", error))
         self.events.hotkey.connect(self._on_hotkey)
+        self.events.subject_hint.connect(self._on_subject_hint)
+        self._mismatch = ("", "")  # карточка «похоже, другой предмет»: (какой выбран, какой предлагаем)
+        self._mismatch_declined: set[tuple[str, str]] = set()  # (выбранный, предложенный): уже отказались
+        self.mismatch = electron_ui.ElectronCard(self._electron, "mismatch")
+        self.mismatch.clicked.connect(self._on_mismatch)
+        self.mismatch.dismissed.connect(lambda: self._on_mismatch("keep"))
         # Конспект урока: запись идёт, пока _lecture не None (lecture.py); сборка — в фоне (lecture_notes.py)
         self._lecture: lecture.LectureRecorder | None = None
         self.events.phrase.connect(self._on_phrase)
@@ -294,6 +313,8 @@ class Controller(QObject):
             self.overlay.apply_config(new["overlay"])
             for window in self.answers.values():
                 window.apply_style(new["overlay"])
+        if old["presets"]["active"] != new["presets"]["active"] and self.mismatch is not None:
+            self.mismatch.close()  # предмет уже сменили — предложение устарело
         self.overlay.set_preset(preset_name(new, new["presets"]["active"]))  # могли и переименовать
         if old["presets"]["active"] != new["presets"]["active"] and not self._choosing_subject:
             if new["presets"]["active"] or find_preset(new, old["presets"]["active"]) is not None:  # а не удалили его
@@ -393,23 +414,18 @@ class Controller(QObject):
         # Кнопка «↻ другая модель»: например, Gemini ответил невнятно — переспросить у Claude
         other = other_provider(service) if service in PROVIDER_NAMES else ""
         reask = (other, PROVIDER_NAMES[other]) if other and resolve_api_key(cfg, other) else None
-        host = self._electron_host()
-        if host is None:
-            log.error("Electron не запустился — ответ %d не показан", answer_id)
-            return
         strings = {key: msg("answer." + key, seconds="{seconds}", first="{first}", total="{total}")
                    for key in electron_ui.STRING_KEYS}
         strings["reask"] = msg("answer.reask", name=reask[1]) if reask else ""
         preset = active_preset(cfg)
         meta = [datetime.now().strftime("%H:%M:%S"), preset["name"] if preset else "", model]  # в окне — тегами
-        window = host.open_answer(answer_id, question=question, meta=meta, other=reask, strings=strings,
-                                  style=electron_ui.style_of(cfg["overlay"]),
-                                  max_ratio=cfg["answers"]["max_height_ratio"])
-        window.closed.connect(self._on_answer_closed)
-        window.reask_requested.connect(lambda number, name: self.pipeline.reask(number, name))
-        window.stop_requested.connect(cancel_answer)
-        window.moved.connect(self._remember_answer_place)
-        window.resized.connect(self._remember_answer_size)
+        self._answer_color = electron_ui.free_color([w.color for w in self.answers.values()], self._answer_color)
+        window = self._answer_window(answer_id, {
+            "question": question, "meta": meta, "other": reask, "strings": strings, "color": self._answer_color,
+            "service": "" if model == msg("bank.model") else service,
+        })
+        if window is None:
+            return
         place = cfg["answers"]
         if place["position"] == "custom":
             x, y = place["x"], place["y"]
@@ -421,6 +437,105 @@ class Controller(QObject):
         window.place(x + step, y + step, place["width"], place["height"])
         window.show()
         self._tray_rebuild.start()
+
+    def _answer_window(self, answer_id: int, fields: dict) -> electron_ui.ElectronAnswer | None:
+        host = self._electron_host()
+        if host is None:
+            log.error("Electron не запустился — ответ %d не показан", answer_id)
+            return None
+        cfg = self.store.get()
+        window = host.open_answer(answer_id, **{**fields, "style": electron_ui.style_of(cfg["overlay"]),
+                                                "max_ratio": cfg["answers"]["max_height_ratio"]})
+        window.closed.connect(self._on_answer_closed)
+        window.reask_requested.connect(lambda number, name: self.pipeline.reask(number, name))
+        window.moved.connect(self._remember_answer_place)
+        window.resized.connect(self._remember_answer_size)
+        return window
+
+    def reopen_answer(self) -> None:
+        """Возвращает последнее закрытое окно ответа — на то же место и того же цвета."""
+        if not self._closed_answers:
+            return
+        saved = self._closed_answers.pop()
+        fields, service = dict(saved["fields"]), saved["fields"].get("service", "")
+        if not saved["finished"] and service in PROVIDER_NAMES:  # ответ оборвали закрытием — предлагаем получить его снова
+            fields["other"] = (service, PROVIDER_NAMES[service])
+            fields["strings"] = {**fields["strings"], "reask": msg("answer.again", name=PROVIDER_NAMES[service])}
+        answer_id = self.pipeline.renew_answer(saved["id"])
+        if not self.pipeline.can_reask(answer_id):  # вопрос слишком давний — кнопка ничего бы не сделала
+            fields["other"] = None
+        window = self._answer_window(answer_id, fields)
+        if window is None:
+            self._closed_answers.append(saved)
+            return
+        self.answers[answer_id] = window
+        window.place(*saved["place"])
+        window.restore(saved)
+        self.overlay.set_closed_answers(len(self._closed_answers))
+        self._tray_rebuild.start()
+
+    # ---------- «Спросить сейчас»: список последних предложений ----------
+
+    def toggle_ask(self) -> None:
+        """Кнопка на панели: открывает список последних предложений, повторное нажатие закрывает его."""
+        if self._ask_items is not None:
+            self.overlay.close_ask()
+            self._ask_items = None
+            return
+        self._ask_items = self.pipeline.recent_sentences()
+        strings = {key: msg(f"ask.{key}") for key in ("title", "last", "answered", "empty")}
+        self.overlay.open_ask([{key: item[key] for key in ("text", "time", "question", "answered")}
+                               for item in self._ask_items], strings)
+
+    def ask_by_hotkey(self) -> None:
+        """Клавиша: первый раз открывает список, второй — отвечает на последний вопрос. Если панель не видно или сквозь
+        неё проходят клики, выбирать не из чего — отвечает сразу."""
+        reachable = self.runtime["overlay_visible"] and (
+            not self.store.get()["overlay"]["click_through"] or self.runtime["move_mode"])
+        if self._ask_items is None and reachable:
+            self.toggle_ask()
+        else:
+            if self._ask_items is not None:
+                self.overlay.close_ask()
+            self._on_ask_picked("")
+
+    @Slot(str)
+    def _on_ask_picked(self, value: str) -> None:
+        items, self._ask_items = self._ask_items, None
+        if not value:
+            self.pipeline.ask_now()
+        elif items is not None and value.isdecimal() and int(value) < len(items):
+            item = items[int(value)]
+            self.pipeline.ask_sentence(item["moment"], item["text"])
+
+    @Slot()
+    def _on_ask_closed(self) -> None:
+        self._ask_items = None
+
+    # ---------- выбран не тот предмет ----------
+
+    @Slot(str)
+    def _on_subject_hint(self, preset_id: str) -> None:
+        cfg = self.store.get()
+        active = cfg["presets"]["active"]
+        if preset_id == active or find_preset(cfg, preset_id) is None or self.mismatch.opened \
+                or self.subject.recording or (active, preset_id) in self._mismatch_declined:
+            return
+        self._mismatch = (active, preset_id)
+        name = preset_name(cfg, preset_id)
+        self.mismatch.open(
+            msg("mismatch.title", name=name),
+            msg("mismatch.text", name=name, current=preset_name(cfg, active) or msg("tray.no_preset")),
+            [{"value": "switch", "label": msg("mismatch.switch"), "primary": True},
+             {"value": "keep", "label": msg("mismatch.keep"), "primary": False}],
+            msg("answer.close"), cfg["overlay"])
+
+    @Slot(str)
+    def _on_mismatch(self, value: str) -> None:
+        if value == "switch" and find_preset(self.store.get(), self._mismatch[1]) is not None:
+            self._pick_subject(self._mismatch[1])
+        else:
+            self._mismatch_declined.add(self._mismatch)
 
     def _electron_host(self) -> electron_ui.ElectronHost | None:
         """Процесс Electron со всеми окнами программы; None — не установлен или не запустился."""
@@ -436,6 +551,7 @@ class Controller(QObject):
     @Slot()
     def _on_electron_died(self) -> None:
         log.warning("Electron завершился — открытые в нём окна ответов закрыты, запускаю его заново")
+        self._ask_items = None
         for window in list(self.answers.values()):
             window.close()
         self._electron_restarts = getattr(self, "_electron_restarts", 0) + 1
@@ -449,6 +565,7 @@ class Controller(QObject):
             self.subject.resend()
             self.offer.resend()
             self.notice.resend()
+            self.mismatch.resend()
             if not self.runtime["overlay_visible"]:
                 self.overlay.setVisible(False)
 
@@ -493,6 +610,7 @@ class Controller(QObject):
             "subject_unset": msg("toolbar.subject_unset"), "subject_confirm": msg("toolbar.subject_confirm"),
             "subject_name": msg("toolbar.subject_name"), "subject_none": msg("subject.none"),
             "answers_on": msg("toolbar.answers_on"), "answers_off": msg("toolbar.answers_off"),
+            "reopen": msg("toolbar.reopen", n="{n}"), "collapse": msg("toolbar.collapse"), "expand": msg("toolbar.expand"),
         }
 
     def _update_toolbar_menus(self, cfg: dict) -> None:
@@ -558,9 +676,11 @@ class Controller(QObject):
 
     @Slot(int)
     def _on_answer_closed(self, answer_id: int) -> None:
-        cancel_answer(answer_id)  # закрытый ответ никто не прочитает — незачем тратить на него токены
+        cancel_answer(answer_id)  # окно закрыли — генерация останавливается: закрытый ответ никто не прочитает — незачем тратить на него токены
         window = self.answers.pop(answer_id, None)
         if window is not None:
+            self._closed_answers.append(window.snapshot())
+            self.overlay.set_closed_answers(len(self._closed_answers))
             window.deleteLater()
         self._tray_rebuild.start()
 
@@ -702,6 +822,8 @@ class Controller(QObject):
             menu.addAction(msg("tray.lecture_mark"), self.mark_lecture)
         menu.addAction(msg("tray.lecture_folder"), self.open_lectures_folder)
         self._add_glass_menu(menu, cfg)
+        if self._closed_answers:
+            menu.addAction(msg("tray.reopen"), self.reopen_answer)
         if self.answers:
             menu.addAction(msg("tray.close_answers", n=len(self.answers)), self.close_all_answers)
         menu.addSeparator()
@@ -721,7 +843,8 @@ class Controller(QObject):
     def _on_hotkey(self, name: str) -> None:
         actions = {
             "toggle": lambda: self.set_overlay_visible(not self.runtime["overlay_visible"]),
-            "ask": self.pipeline.ask_now,
+            "ask": self.ask_by_hotkey,
+            "reopen": self.reopen_answer,
             "chat": self.open_chat,
             "clear": self.close_latest_answer,
             "pause": lambda: self.set_listening(not self.runtime["listening"]),

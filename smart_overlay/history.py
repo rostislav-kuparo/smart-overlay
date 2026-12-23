@@ -3,6 +3,7 @@
 Каждое срабатывание детектора записывается «событием» с итогом:
 - answering / answered / interrupted / stopped — ответ идёт, получен, прерван новым вопросом или остановлен вручную;
 - not_question — проверка моделью решила, что это не вопрос;
+- organizational — вопрос не по предмету (оценки, сдача работ): сами не отвечаем;
 - repeat — вопрос совпал с недавним и пропущен;
 - error — ошибка проверки или ответа.
 Так видно и ложные срабатывания, и пропущенные вопросы (по расшифровке), и к любому ответу можно вернуться.
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS phrases (
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, session TEXT NOT NULL, ts REAL NOT NULL,
     kind TEXT NOT NULL,            -- auto | manual | reask
-    status TEXT NOT NULL,          -- answering | answered | interrupted | stopped | not_question | repeat | error
+    status TEXT NOT NULL,          -- answering | answered | interrupted | stopped | not_question | organizational | repeat | error
     heard TEXT DEFAULT '',         -- фраза, на которую сработал детектор
     question TEXT DEFAULT '',      -- формулировка вопроса после проверки
     answer TEXT DEFAULT '',
@@ -50,7 +51,7 @@ CREATE INDEX IF NOT EXISTS events_phrase ON events (phrase_id);
 # Фильтры списка в окне истории
 FILTERS = {
     "answered": "status IN ('answering', 'answered', 'interrupted', 'stopped')",
-    "rejected": "status IN ('not_question', 'repeat')",
+    "rejected": "status IN ('not_question', 'organizational', 'repeat')",
     "errors": "status = 'error'",
     "manual": "kind IN ('manual', 'reask')",
 }
@@ -178,12 +179,19 @@ class HistoryStore:
         return rows[0] if rows else None
 
     def context_before(self, phrase: dict, seconds: float) -> list[str]:
-        """Реплики того же запуска программы за seconds до фразы включительно — контекст для повторного вопроса."""
+        """Реплики за seconds до фразы включительно — контекст для повторного вопроса. Запуск программы не важен: её
+        могли перезапустить посреди урока."""
         rows = self._read(
-            "SELECT text FROM phrases WHERE session = ? AND ts BETWEEN ? AND ? ORDER BY ts",
-            (phrase["session"], phrase["ts"] - seconds, phrase["ts"]),
+            "SELECT text FROM phrases WHERE ts >= ? AND (ts < ? OR ts = ? AND id <= ?) ORDER BY ts, id",
+            (phrase["ts"] - seconds, phrase["ts"], phrase["ts"], phrase["id"]),
         )
         return [row["text"] for row in rows]
+
+    def recent_phrases(self, seconds: float) -> list[tuple[float, str]]:
+        """[(когда, текст)] за последние seconds — чтобы после перезапуска программа помнила, о чём шла речь."""
+        now = time.time()
+        rows = self._read("SELECT ts, text FROM phrases WHERE ts BETWEEN ? AND ? ORDER BY ts, id", (now - seconds, now))
+        return [(row["ts"], row["text"]) for row in rows]
 
     def screenshot(self, event_id: int) -> bytes | None:
         path = self._shots / f"{event_id}.jpg"

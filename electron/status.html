@@ -19,7 +19,8 @@
     <div id="tools">
       <button class="tool" id="answers" data-action="answers" data-icon="autoreply"></button>
       <button class="tool" id="lecture" data-action="lecture" data-icon="rec"></button>
-      <button class="tool" id="ask" data-action="ask" data-icon="sparkle"></button>
+      <button class="tool keep" id="ask" data-action="ask" data-icon="sparkle"></button>
+      <button class="tool keep" id="reopen" data-action="reopen" data-icon="reopen" hidden></button>
       <button class="tool" id="chat" data-action="chat" data-icon="chat"></button>
       <button class="tool" id="glass" data-action="glass" data-icon="glass"></button>
       <button class="tool" id="context" data-action="context" data-icon="book"></button>
@@ -27,11 +28,18 @@
       <span class="divider"></span>
       <button class="tool" id="history" data-action="history" data-icon="history"></button>
       <button class="tool" id="settings" data-action="settings" data-icon="gear"></button>
+      <button class="tool keep" id="collapse" data-action="collapse" data-icon="chevron"></button>
     </div>
   </div>
   <button id="subject" data-action="subject" hidden></button>
   <div id="hint" hidden></div>
   <div id="picker" class="drawer" hidden></div>
+  <div id="ask-list" class="drawer" hidden>
+    <div id="ask-title"></div>
+    <button id="ask-last" class="sentence"></button>
+    <div id="ask-items"></div>
+    <div id="ask-empty" hidden></div>
+  </div>
   <div id="question" class="drawer" hidden>
     <div id="field">
       <textarea id="input" rows="1" spellcheck="false" autocomplete="off"></textarea>
@@ -51,6 +59,7 @@
 </div>
 <script src="icons.js"></script>
 <script src="question.js"></script>
+<script src="ask.js"></script>
 <script src="status.js"></script>
 </body>
 </html>

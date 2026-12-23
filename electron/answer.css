@@ -11,14 +11,26 @@
   --error: #f87171;
   --line: rgba(255, 255, 255, 0.08);
   color-scheme: dark;
+  /* Градиент окна: сверху — свой цвет у каждого открытого ответа, снизу — общий тёмный. Полупрозрачным его делает
+     common.js: там меняется только --alpha */
+  --tint: 74 45 140;
+  --alpha: 1;
+  --window-bg: linear-gradient(to bottom, rgb(var(--tint) / var(--alpha)), rgb(18 18 22 / var(--alpha)) 92%) fixed;
+  --body-bg: transparent;
 }
+:root:has(body[data-color="1"]) { --tint: 14 86 58; }   /* изумрудный */
+:root:has(body[data-color="2"]) { --tint: 128 30 56; }  /* малиновый */
+:root:has(body[data-color="3"]) { --tint: 10 88 104; }  /* бирюзовый */
+:root:has(body[data-color="4"]) { --tint: 92 82 14; }   /* оливковый */
+:root:has(body[data-color="5"]) { --tint: 118 32 116; } /* пурпурный */
+:root:has(body[data-color="6"]) { --tint: 72 84 104; }  /* стальной */
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
+html { background: var(--window-bg); }
 html, body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
   font: var(--fs) / 1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -50,7 +62,7 @@ header {
   align-items: flex-start;
   gap: 10px;
   padding: 11px 0 4px;
-  background: linear-gradient(var(--bg) 85%, rgba(18, 18, 22, 0));
+  backdrop-filter: blur(18px); /* своего фона нет — виден градиент окна, прокручиваемый под заголовком текст размыт */
   -webkit-app-region: drag;
   user-select: none;
 }
@@ -87,7 +99,6 @@ button:active { transform: scale(0.94); }
 button.icon { width: 26px; padding: 0; display: grid; place-items: center; }
 button.pill { padding: 0 9px 0 6px; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
 #close:hover { background: rgba(248, 113, 113, 0.28); }
-#stop:hover { background: rgba(250, 204, 21, 0.28); }
 
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 svg.filled { fill: currentColor; stroke: none; }
@@ -110,7 +121,7 @@ button.pill svg { width: 13px; height: 13px; }
   margin-top: 10px;
   padding: 8px 0 11px;
   border-top: 1px solid var(--line);
-  background: var(--bg);
+  backdrop-filter: blur(18px);
   color: var(--muted);
   font-size: calc(var(--fs) - 2pt);
   -webkit-app-region: drag;
@@ -127,6 +138,10 @@ button.pill svg { width: 13px; height: 13px; }
 }
 .tag.plain { background: rgba(255, 255, 255, 0.07); color: #b4b4be; }
 .tag.accent { background: rgba(185, 173, 255, 0.14); color: #cfc7ff; }
+.tag.gemini, button.pill.gemini { background: rgba(66, 133, 244, 0.3); color: #cfe0ff; }
+.tag.claude, button.pill.claude { background: rgba(224, 122, 62, 0.32); color: #ffd9bf; }
+button.pill.gemini:hover { background: rgba(66, 133, 244, 0.5); color: #fff; }
+button.pill.claude:hover { background: rgba(224, 122, 62, 0.52); color: #fff; }
 .tag.live { background: rgba(250, 204, 21, 0.13); color: #fde68a; }
 
 #error {
@@ -141,7 +156,7 @@ button.pill svg { width: 13px; height: 13px; }
 #skeleton span {
   height: 0.8em;
   border-radius: 5px;
-  background: linear-gradient(90deg, #22222a 0%, #2e2e38 40%, #22222a 80%) 0 0 / 300% 100%;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.16) 40%, rgba(255, 255, 255, 0.07) 80%) 0 0 / 300% 100%;
   animation: shimmer 1.3s linear infinite;
 }
 #skeleton span:nth-child(2) { width: 86%; }
@@ -179,7 +194,7 @@ body.has-text #skeleton, body.done #skeleton { display: none; }
   padding: 0.1em 0.35em;
 }
 #answer pre {
-  background: #0c0c0f;
+  background: rgba(8, 8, 11, 0.72);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 9px 11px;

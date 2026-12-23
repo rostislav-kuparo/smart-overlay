@@ -53,7 +53,7 @@ class FakeAnthropic(BaseHTTPRequestHandler):
             return None
         if body["max_tokens"] == 0:
             return self._json(200, {**MESSAGE, "stop_reason": "max_tokens"})
-        check = {"is_question": True, "question": "Что такое GIL в Python?", "repeats_recent": False,
+        check = {"topic": "Python", "subject": "", "kind": "content", "question": "Что такое GIL в Python?", "repeats_recent": False,
                  "difficulty": self.server.difficulty}
         return self._json(200, {**MESSAGE, "content": [{"type": "text", "text": json.dumps(check, ensure_ascii=False)}]})
 

@@ -170,9 +170,12 @@ class ClaudeClient:
                 # Выход из with (в том числе когда ответ остановили) закрывает соединение — модель перестаёт писать
                 with self._open(messages, fast) as stream:
                     try:
-                        for text in stream.text_stream:
-                            written = True
-                            yield text
+                        for event in stream:
+                            if event.type == "text":
+                                written = True
+                                yield event.text
+                            else:
+                                yield ""  # модель ещё думает: если окно закрыли, прервать её можно уже здесь
                         final = stream.get_final_message()
                     except GeneratorExit:
                         # Ответ остановили: ввод уже оплачен — учитываем, сколько успело уйти

@@ -170,6 +170,16 @@ function question(message) {
   w.webContents.send("ui", { ...message, type: "question" });
 }
 
+// «Спросить сейчас»: список последних предложений под панелью. Фокус окну не нужен — выбирают мышью
+function ask(message) {
+  const w = ensureWindow();
+  if (w.webContents.isLoading()) {
+    w.webContents.once("did-finish-load", () => ask(message));
+    return;
+  }
+  w.webContents.send("ui", { ...message, type: "ask" });
+}
+
 function setVisible(show) {
   visible = show;
   const w = ensureWindow();
@@ -189,6 +199,10 @@ function setup() {
       send({ type: "status_action", action });
     } else if (action && action.action === "pick" && ["preset", "provider"].includes(action.kind)) {
       send({ type: "status_action", action: "pick", kind: action.kind, value: String(action.value ?? "") });
+    } else if (action && action.action === "ask_pick") {
+      send({ type: "status_action", action: "ask_pick", value: String(action.value ?? "") });
+    } else if (action && action.action === "ask_closed") {
+      send({ type: "status_action", action: "ask_closed" });
     } else if (action && action.action === "chat_ask" && typeof action.text === "string" && action.text.trim()) {
       send({ type: "chat_ask", text: action.text.trim().slice(0, 4000) });
     } else if (action && action.action === "chat_closed" && win && !win.isDestroyed()) {
@@ -207,4 +221,4 @@ function visibleBounds() {
   return win && !win.isDestroyed() && win.isVisible() ? win.getBounds() : null;
 }
 
-module.exports = { setup, applyState, transcript, setVisible, question, visibleBounds };
+module.exports = { setup, applyState, transcript, setVisible, question, ask, visibleBounds };

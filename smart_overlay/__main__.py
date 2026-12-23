@@ -11,10 +11,12 @@ import os
 import signal
 import sys
 import threading
+import time
 import urllib.request
 from logging.handlers import RotatingFileHandler
 
 from .config import APP_DIR, INSTANCE_PATH, LOG_PATH
+from .single_instance import take_lock
 
 
 def running_instance() -> dict | None:
@@ -44,6 +46,42 @@ def signal_running_instance(open_settings: bool = True) -> bool:
             return response.status == 200
     except Exception:
         return False
+
+
+START_WAIT_S = 30  # сколько ждать, пока первая копия догрузится или прежняя закроется (перезапуск, обновление)
+
+
+def _tell_not_answering() -> None:
+    if os.name == "nt":
+        import ctypes
+
+        from .config import load_config
+        from .i18n import msg, set_language
+
+        try:
+            set_language(load_config()["language"]["interface"])
+        except Exception:  # noqa: BLE001 — настройки не читаются: скажем на языке по умолчанию
+            pass
+        ctypes.windll.user32.MessageBoxW(None, msg("error.already_running"), "Smart Overlay", 0x40)
+
+
+def another_copy_works(open_settings: bool, wait_s: float = START_WAIT_S) -> bool:
+    """Программа уже работает или прямо сейчас запускается — вторая копия не нужна: обе записывали бы одну речь.
+
+    Пока первая грузится, она ещё не отвечает, — поэтому, кроме вопроса «ты здесь?», есть замок.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        if signal_running_instance(open_settings):
+            return True
+        if take_lock():
+            return False
+        if time.monotonic() >= deadline:
+            logging.warning("Другая копия Smart Overlay держит замок, но не отвечает — не запускаюсь")
+            if open_settings:  # запустили вручную — человек ждёт окна; тихий запуск к уроку никого не беспокоит
+                _tell_not_answering()
+            return True
+        time.sleep(0.5)
 
 
 def _setup_logging() -> None:
@@ -80,7 +118,7 @@ def main() -> None:
             print(device["name"])
         return
 
-    if not args.demo and signal_running_instance(open_settings=not args.background):
+    if not args.demo and another_copy_works(open_settings=not args.background):
         logging.info("Smart Overlay уже запущен" + ("" if args.background else " — открываю настройки"))
         return
 

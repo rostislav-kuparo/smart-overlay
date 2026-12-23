@@ -35,7 +35,7 @@ html, body {
   display: flex;
   flex-direction: column;
   /* Ширина постоянная: длинное состояние обрезается, а не раздвигает панель, и она не прыгает по экрану */
-  width: calc(var(--fs) * 16 + 364px);
+  width: calc(var(--fs) * 16 + 396px - var(--folded, 0) * 32px);
   -webkit-app-region: drag;
 }
 
@@ -96,6 +96,10 @@ button:active { transform: scale(0.93); }
 .tag { flex: 0 1 auto; min-width: 0; max-width: calc(var(--fs) * 9); overflow: hidden; text-overflow: ellipsis; }
 .tag:hover { background: rgba(185, 173, 255, 0.24); color: #fff; }
 .tag.open { background: rgba(185, 173, 255, 0.3); color: #fff; }
+.tag[data-provider="gemini"] { background: rgba(66, 133, 244, 0.26); color: #b5d0ff; }
+.tag[data-provider="claude"] { background: rgba(224, 122, 62, 0.28); color: #ffc7a3; }
+.tag[data-provider="gemini"]:hover, .tag[data-provider="gemini"].open { background: rgba(66, 133, 244, 0.45); color: #fff; }
+.tag[data-provider="claude"]:hover, .tag[data-provider="claude"].open { background: rgba(224, 122, 62, 0.48); color: #fff; }
 .tag.empty { background: rgba(255, 255, 255, 0.06); color: var(--muted); font-weight: 400; }
 .tag:empty { display: none; }
 
@@ -115,6 +119,11 @@ button:active { transform: scale(0.93); }
 .tool:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
 .tool.on { background: rgba(139, 123, 255, 0.22); color: #e4dfff; }
 .tool.on:hover { background: rgba(139, 123, 255, 0.34); }
+.tool.folded, .collapsed #tools .divider { display: none; }
+#collapse { color: var(--faint); width: 22px; }
+#collapse:hover { color: #fff; }
+.arrow-first #collapse { order: -1; }
+.collapsed #collapse svg { transform: rotate(180deg); }
 .tool.attention { background: rgba(250, 204, 21, 0.2); color: #fde68a; }
 
 
@@ -171,11 +180,36 @@ svg.filled { fill: currentColor; stroke: none; }
 .pick::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
 .pick.checked { color: #e4dfff; font-weight: 600; }
 .pick.checked::before { background: var(--accent); }
+.pick[data-provider="gemini"].checked { color: #b5d0ff; }
+.pick[data-provider="gemini"].checked::before { background: #4f8df9; }
+.pick[data-provider="claude"].checked { color: #ffc7a3; }
+.pick[data-provider="claude"].checked::before { background: #e07a3e; }
 .pick:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
 .pick:disabled { color: var(--faint); cursor: default; }
 .pick:active { transform: none; }
 #question { max-height: none; overflow: visible; user-select: none; }
 #question + #drawer:not([hidden]) { border-top-color: rgba(255, 255, 255, 0.04); }
+
+/* ---------- «спросить сейчас»: последние предложения ---------- */
+
+#ask-list { max-height: 340px; padding: 8px 8px 10px; user-select: none; }
+#ask-title {
+  margin: 0 4px 4px; color: var(--muted); font-size: calc(var(--fs) - 2.5pt); font-weight: 600;
+  letter-spacing: 0.02em; text-transform: uppercase;
+}
+#ask-items { display: grid; gap: 1px; margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--line); }
+#ask-empty { margin: 4px; color: var(--faint); font-size: calc(var(--fs) - 1pt); }
+.sentence {
+  display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 8px; border-radius: 7px;
+  background: transparent; color: #b6b6c0; text-align: left; font-size: calc(var(--fs) - 1pt); line-height: 1.35;
+}
+.sentence .text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.sentence time { flex: none; color: var(--faint); font-size: calc(var(--fs) - 2.5pt); font-variant-numeric: tabular-nums; }
+.sentence.likely { color: var(--question); background: rgba(252, 211, 77, 0.07); }
+.sentence.answered { opacity: 0.55; }
+.sentence:hover { background: rgba(185, 173, 255, 0.16); color: #fff; opacity: 1; }
+.sentence:active { transform: none; }
+#ask-last { color: #cfc7ff; }
 
 /* ---------- спросить текстом ---------- */
 

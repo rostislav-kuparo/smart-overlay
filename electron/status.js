@@ -26,6 +26,7 @@ function render() {
   $("state").classList.toggle("paused", !s.listening);
   $("provider").textContent = s.provider || "";
   $("provider").title = t.provider || "";
+  $("provider").dataset.provider = (s.provider || "").toLowerCase(); // Gemini синий, Claude оранжевый
   $("preset").textContent = s.preset || t.no_preset || "";
   $("preset").classList.toggle("empty", !s.preset);
   $("preset").title = t.preset || "";
@@ -43,6 +44,9 @@ function render() {
   $("subject").textContent = (label || "").replace("{name}", () => s.subject);
   $("subject").title = t.subject || "";
   $("ask").title = t.ask || "";
+  $("ask").classList.toggle("on", window.Ask.isOpen());
+  $("reopen").hidden = !s.closed_answers;
+  $("reopen").title = (t.reopen || "").replace("{n}", s.closed_answers || 0);
   $("chat").title = t.chat || "";
   $("chat").classList.toggle("on", window.Question.isOpen());
   $("context").classList.toggle("on", Boolean(s.context));
@@ -65,7 +69,24 @@ function render() {
   $("hint").textContent = s.hint || "";
   // Сквозь панель проходят клики — кнопки бессмысленны, остаётся только состояние
   $("tools").hidden = Boolean(s.click_through && !s.move_mode);
+  renderCollapsed(Boolean(s.collapsed), t);
   if (s.style) document.documentElement.style.setProperty("--fs", `${s.style.font_size}pt`);
+}
+
+// Свёрнутая панель: остаются «Спросить», возврат окна, стрелка и всё, что сейчас включено. Панель сужается ровно на
+// спрятанные кнопки, поэтому остальное не сдвигается. Стрелка стоит у того края, за который держится панель, —
+// так она остаётся под курсором, когда ширина меняется.
+function renderCollapsed(collapsed, t) {
+  let hidden = 0;
+  for (const tool of document.querySelectorAll("#tools .tool")) {
+    const active = ["keep", "on", "rec", "busy", "attention"].some((name) => tool.classList.contains(name));
+    tool.classList.toggle("folded", collapsed && !active);
+    if (collapsed && !active && !tool.hidden) hidden += 1;
+  }
+  document.documentElement.style.setProperty("--folded", hidden);
+  document.body.classList.toggle("collapsed", collapsed);
+  document.body.classList.toggle("arrow-first", !String(state.place?.position || "").endsWith("right"));
+  $("collapse").title = (collapsed ? t.expand : t.collapse) || "";
 }
 
 function addPhrase(text, time) {
@@ -89,6 +110,7 @@ function renderPicker() {
   $("picker").replaceChildren(...items.map((item) => {
     const row = document.createElement("button");
     row.className = "pick" + (item.checked ? " checked" : "");
+    if (pickerKind === "provider") row.dataset.provider = item.value;
     row.disabled = item.enabled === false;
     row.textContent = item.label;
     row.addEventListener("click", () => {
@@ -120,6 +142,7 @@ function toggleDrawer(open = !drawerOpen) {
 document.addEventListener("click", (event) => {
   const tag = event.target.closest("[data-menu]");
   if (tag) {
+    window.Ask.dismiss(); // открыт один список
     togglePicker(tag.dataset.menu);
     return;
   }
@@ -137,7 +160,15 @@ window.overlay.onMessage((message) => {
     render();
   } else if (message.type === "transcript") {
     addPhrase(message.text, message.time);
+  } else if (message.type === "ask") {
+    if (message.action === "close") window.Ask.close();
+    else {
+      if (pickerKind) togglePicker("");
+      window.Question.close();
+      window.Ask.open(message, render);
+    }
   } else if (message.type === "question") {
+    window.Ask.dismiss();
     if (message.action === "close") window.Question.close();
     else {
       window.Question.open(message, render);

@@ -124,6 +124,8 @@ class GeminiClient:
                     if chunk.text:
                         written = True
                         yield chunk.text
+                    else:
+                        yield ""  # модель ещё думает: если окно закрыли, прервать её можно уже здесь
                 break
             except NETWORK_ERRORS as e:
                 if written or attempt:  # часть ответа уже показана — повтор её задублировал бы

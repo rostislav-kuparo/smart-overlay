@@ -30,8 +30,17 @@ ELECTRON_DIR = Path(__file__).resolve().parent.parent / "electron"
 ELECTRON_EXE = Path(os.environ.get("SMART_OVERLAY_ELECTRON")
                     or ELECTRON_DIR / "node_modules" / "electron" / "dist" / "electron.exe")
 CONNECT_TIMEOUT_S = 20
-ANSWER_MESSAGES = {"closed", "stop", "reask", "moved", "resized"}
-STRING_KEYS = ("waiting", "timing_first", "timing_done", "stopped", "stop", "copy", "copy_menu", "select_all", "close")
+ANSWER_MESSAGES = {"closed", "reask", "moved", "resized"}
+STRING_KEYS = ("waiting", "timing_first", "timing_done", "stopped", "copy", "copy_menu", "select_all", "close")
+
+
+ANSWER_COLORS = 7  # столько градиентов у окон ответов (answer.css: body[data-color])
+
+
+def free_color(used: list[int], last: int) -> int:
+    """Градиент нового окна: следующий по кругу, которого нет у открытых окон."""
+    order = [(last + step) % ANSWER_COLORS for step in range(1, ANSWER_COLORS + 1)]
+    return min(order, key=used.count)  # min берёт первый из одинаковых; все заняты — самый редкий
 
 
 def available() -> bool:
@@ -214,7 +223,6 @@ class ElectronAnswer(QObject):
     """Окно ответа в Electron."""
 
     closed = Signal(int)
-    stop_requested = Signal(int)
     reask_requested = Signal(int, str)
     moved = Signal(int, int)
     resized = Signal(int, int, int, int)
@@ -223,30 +231,60 @@ class ElectronAnswer(QObject):
         super().__init__()
         self._host = host
         self.answer_id = answer_id
-        self._fields = fields  # question, meta, other, style, max_ratio, strings
+        # question, meta, other, style, max_ratio, strings, color, service (кто отвечает; "" — готовый ответ из банка)
+        self._fields = fields
         self._place = (0, 0, 520, 0)
         self._closed = False
+        self._parts: list[str] = []
+        self._ending: tuple[str, str] | None = None  # ("finish", расход) или ("fail", ошибка); None — ещё пишется
+        self._interrupted = False  # окно вернули, а ответ в нём оборван закрытием
+
+    @property
+    def color(self) -> int:
+        return self._fields.get("color", 0)
+
+    def snapshot(self) -> dict:
+        """Всё, чтобы вернуть закрытое окно. finished=False — закрыли, пока ответ писался: генерация остановлена."""
+        return {"id": self.answer_id, "fields": self._fields, "place": self._place, "text": "".join(self._parts),
+                "ending": self._ending, "finished": self._ending is not None and not self._interrupted}
+
+    def restore(self, saved: dict) -> None:
+        """Показывает сохранённый ответ целиком, без ожидания."""
+        self._parts, self._ending = [saved["text"]], saved["ending"] or ("finish", "")
+        self._interrupted = not saved["finished"]
+        self.show(restored=True)
+        if saved["text"]:
+            self._send("append", text=saved["text"])
+        kind, detail = self._ending
+        if kind == "fail":
+            self._send("fail", error=detail)
+        else:
+            self._send("finish", usage=detail, stopped=self._interrupted)
 
     def place(self, x: int, y: int, width: int, height: int) -> None:
         self._place = (x, y, width, height)
 
-    def show(self) -> None:
+    def show(self, restored: bool = False) -> None:
         x, y, width, height = self._place
         x, y = to_physical(x, y)
         other = self._fields.get("other")
         self._host.send({
             "type": "open", "id": self.answer_id, "question": self._fields["question"], "meta": self._fields["meta"],
-            "reask": other[1] if other else None, "strings": self._fields["strings"], "style": self._fields["style"],
+            "reask": other[1] if other else None, "reaskProvider": other[0] if other else "",
+            "provider": self._fields.get("service", ""), "color": self.color, "restored": restored, "strings": self._fields["strings"], "style": self._fields["style"],
             "x": x, "y": y, "width": width, "height": height, "maxRatio": self._fields["max_ratio"],
         })
 
     def append(self, chunk: str) -> None:
+        self._parts.append(chunk)
         self._send("append", text=chunk)
 
     def finish(self, usage: str = "") -> None:
+        self._ending = ("finish", usage)
         self._send("finish", usage=usage)
 
     def fail(self, error: str) -> None:
+        self._ending = ("fail", error)
         self._send("fail", error=error)
 
     def scroll(self, direction: int) -> None:
@@ -276,16 +314,17 @@ class ElectronAnswer(QObject):
         kind = message["type"]
         if kind == "closed":
             self._on_closed()
-        elif kind == "stop":
-            self.stop_requested.emit(self.answer_id)
         elif kind == "reask":
             other = self._fields.get("other")
             if other:
                 self.reask_requested.emit(self.answer_id, other[0])
         elif kind == "moved":
-            self.moved.emit(*from_physical(message["x"], message["y"]))
+            x, y = from_physical(message["x"], message["y"])
+            self._place = (x, y, *self._place[2:])
+            self.moved.emit(x, y)
         elif kind == "resized":
-            self.resized.emit(*from_physical(message["x"], message["y"]), message["width"], message["height"])
+            self._place = (*from_physical(message["x"], message["y"]), message["width"], message["height"])
+            self.resized.emit(*self._place)
 
 
 class ElectronStatus(QObject):
@@ -306,6 +345,10 @@ class ElectronStatus(QObject):
     lecture_clicked = Signal()
     answers_clicked = Signal()
     subject_clicked = Signal()
+    reopen_clicked = Signal()
+    collapse_clicked = Signal()
+    ask_picked = Signal(str)  # предложение из списка «На что ответить?»: номер в списке, "" — решить самой программе
+    ask_closed = Signal()  # список закрыли, ничего не выбрав
     picked = Signal(str, str)  # выбор в списке под тегом: ("preset" | "provider", значение)
     moved = Signal(int, int)
 
@@ -313,7 +356,7 @@ class ElectronStatus(QObject):
                "ask": "ask_clicked", "chat": "chat_clicked", "glass": "glass_clicked", "history": "history_clicked",
                "provider": "provider_clicked", "preset": "preset_clicked",
                "lecture": "lecture_clicked", "answers": "answers_clicked",
-               "subject": "subject_clicked"}
+               "subject": "subject_clicked", "reopen": "reopen_clicked", "collapse": "collapse_clicked"}
 
     def __init__(self, host: ElectronHost, cfg: dict, strings: dict):
         super().__init__()
@@ -322,7 +365,7 @@ class ElectronStatus(QObject):
         self._state = {"text": "", "kind": "busy", "provider": "", "preset": "", "listening": True, "context": True,
                        "glass_enabled": False, "glass_active": False, "glass_busy": False, "move_mode": False,
                        "hint": "", "lecture": False, "lecture_text": "", "lecture_info": "", "subject": "", "subject_confirmed": False,
-                       "lecture_answers": False, "answers": True, "menus": {}, "strings": strings}
+                       "lecture_answers": False, "answers": True, "closed_answers": 0, "menus": {}, "strings": strings}
         self._geometry = QRect(0, 0, 0, 0)
         self._flush = QTimer(self, singleShot=True, interval=0)
         self._flush.timeout.connect(self._send)
@@ -344,6 +387,19 @@ class ElectronStatus(QObject):
         """Отвечает ли программа на вопросы сама прямо сейчас (с учётом записи конспекта)."""
         if self._state["answers"] != enabled:
             self._update(answers=enabled)
+
+    def set_closed_answers(self, count: int) -> None:
+        """Сколько закрытых окон ответов можно вернуть."""
+        if self._state["closed_answers"] != count:
+            self._update(closed_answers=count)
+
+    def open_ask(self, items: list[dict], strings: dict) -> None:
+        """Список «На что ответить?» под панелью: [{"text", "time", "question", "answered"}], новые сверху. Фокус не
+        забирает: в Teams могут печатать."""
+        self._host.send({"type": "ask", "action": "open", "items": items, "strings": strings})
+
+    def close_ask(self) -> None:
+        self._host.send({"type": "ask", "action": "close"})
 
     def set_context(self, enabled: bool) -> None:
         self._update(context=enabled)
@@ -407,7 +463,7 @@ class ElectronStatus(QObject):
     def _send(self) -> None:
         cfg = self._cfg
         x, y = to_physical(cfg["x"], cfg["y"])
-        state = dict(self._state, click_through=cfg["click_through"], style=style_of(cfg),
+        state = dict(self._state, click_through=cfg["click_through"], collapsed=cfg["collapsed"], style=style_of(cfg),
                      place={"position": cfg["position"], "x": x, "y": y, "margin": cfg["margin"]})
         self._host.send({"type": "status", "state": state})
 
@@ -415,6 +471,10 @@ class ElectronStatus(QObject):
         kind = message.get("type")
         if kind == "status_action" and message.get("action") == "pick":
             self.picked.emit(str(message.get("kind", "")), str(message.get("value", "")))
+        elif kind == "status_action" and message.get("action") == "ask_pick":
+            self.ask_picked.emit(str(message.get("value", "")))
+        elif kind == "status_action" and message.get("action") == "ask_closed":
+            self.ask_closed.emit()
         elif kind == "status_action" and message.get("action") in self.ACTIONS:
             getattr(self, self.ACTIONS[message["action"]]).emit()
         elif kind == "status_moved":

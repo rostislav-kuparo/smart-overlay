@@ -188,9 +188,6 @@ function setup({ whenEmpty } = {}) {
       case "close":
         entry.win.close();
         break;
-      case "stop":
-        send({ type: "stop", id: entry.id });
-        break;
       case "reask":
         send({ type: "reask", id: entry.id });
         break;
