@@ -538,7 +538,7 @@ class ElectronSubject(QObject):
 
 
 class ElectronCard(QObject):
-    """Карточка с кнопками: name="offer" — по центру экрана, "notice" — сверху. Фокус не забирает."""
+    """Карточка с кнопками: name="offer" и "update" — по центру экрана, "notice" и "mismatch" — сверху. Фокус не забирает."""
 
     clicked = Signal(str)  # value нажатой кнопки
     dismissed = Signal()  # закрыли крестиком

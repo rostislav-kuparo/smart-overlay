@@ -1,4 +1,4 @@
-"""Обновление в интерфейсе: пункт в меню трея, уведомления, кнопка «Обновить» и подтверждение удачного запуска.
+"""Обновление в интерфейсе: окошко «Вышла версия…», пункт в меню трея, уведомления, кнопка «Обновить» и подтверждение удачного запуска.
 
 Само обновление — в updater.py (без Qt), переключение версий — в launcher.py. Здесь — только то, что связывает их
 с окнами программы. Controller создаёт UpdateLink, а решения «занято» и «работает» отдаёт ему функциями.
@@ -26,6 +26,23 @@ TEXTS = {
                "значка у треї.",
                "Version {v} is downloaded and will be installed at the next start. You can update now from the tray menu."),
     "found": T("Вышла версия {v}.", "Вийшла версія {v}.", "Version {v} is out."),
+    "title": T("Вышла версия {v}", "Вийшла версія {v}", "Version {v} is out"),
+    "card_ready": T("Она уже скачана. Программа закроется и через несколько секунд откроется обновлённой, настройки "
+                    "сохранятся. «Позже» — поставится сама при следующем запуске.",
+                    "Її вже завантажено. Програма закриється й за кілька секунд відкриється оновленою, налаштування "
+                    "збережуться. «Пізніше» — встановиться сама під час наступного запуску.",
+                    "It is already downloaded. The app will close and reopen updated in a few seconds; your settings stay. "
+                    "Choose “Later” and it installs itself at the next start."),
+    "card_found": T("Автоматическая загрузка выключена. Скачать сейчас?",
+                    "Автоматичне завантаження вимкнено. Завантажити зараз?",
+                    "Automatic downloads are off. Download it now?"),
+    "card_page": T("Эта копия программы сама не обновляется. Новую версию можно скачать на странице релиза.",
+                   "Ця копія програми сама не оновлюється. Нову версію можна завантажити на сторінці релізу.",
+                   "This copy doesn't update itself. Get the new version from the release page."),
+    "do_install": T("Обновить и перезапустить", "Оновити й перезапустити", "Update and restart"),
+    "do_download": T("Скачать", "Завантажити", "Download"),
+    "do_page": T("Открыть страницу", "Відкрити сторінку", "Open the page"),
+    "later": T("Позже", "Пізніше", "Later"),
     "rolled_back": T("Версия {v} не запустилась, поэтому вернулась прежняя — {old}.",
                      "Версія {v} не запустилася, тому повернулася попередня — {old}.",
                      "Version {v} did not start, so the previous one, {old}, is back."),
@@ -58,8 +75,15 @@ class UpdateLink(QObject):
     changed = Signal()  # пересобрать меню трея
 
     def __init__(self, get_config: Callable[[], dict], busy: Callable[[], str], healthy: Callable[[], bool],
-                 notify: Callable[[str], None], quit_app: Callable[[], None], updater: Updater | None = None):
+                 notify: Callable[[str], None], quit_app: Callable[[], None], updater: Updater | None = None,
+                 card=None, in_meeting: Callable[[], bool] = lambda: False):
+        """card — окошко ElectronCard с предложением обновиться; без него — уведомление Windows. in_meeting — открыта ли
+        встреча: поверх неё окошко не показываем, даже если запись не идёт."""
         super().__init__()
+        self._card, self._in_meeting, self._config = card, in_meeting, get_config
+        if card is not None:
+            card.clicked.connect(self._on_card)
+            self.changed.connect(self._tell)  # скачалось — говорим сразу, а не через минуту
         self._healthy, self._notify, self._quit = healthy, notify, quit_app
 
         def lessons() -> list[dict]:
@@ -101,12 +125,37 @@ class UpdateLink(QObject):
         state = self.updater.state()
         version = state["pending"] or (state["latest"] if state["available"] and not state["bad"] else "")
         key = "ready" if state["pending"] else "found"
+        if self._card is not None and self._card.opened:
+            if state["blocked"] or self._in_meeting():  # началась пара — убираем с экрана и предложим после неё
+                self._card.close()
+                self._told = ""
+            return
         if not version or self._told == key + version or state["blocked"]:
             return
         if key == "found" and state["managed"] and state["stage"] in ("downloading", "paused"):
             return  # скажем, когда скачается
+        if self._card is None:
+            self._notify(_text(key, v=version))
+        elif self._in_meeting():
+            return
+        else:
+            action = "install" if state["pending"] else \
+                "page" if not state["managed"] or state["error"] == "launcher" else "download"
+            text = {"install": "card_ready", "page": "card_page", "download": "card_found"}[action]
+            self._card.open(
+                _text("title", v=version), _text(text),
+                [{"value": "later", "label": _text("later"), "primary": False},
+                 {"value": action, "label": _text("do_" + action), "primary": True}],
+                _text("later"), self._config()["overlay"])
         self._told = key + version
-        self._notify(_text(key, v=version))
+
+    def _on_card(self, value: str) -> None:
+        if value == "install":
+            self.install()
+        elif value == "download":
+            self.updater.check_now(download_too=True)
+        elif value == "page":
+            webbrowser.open(self.updater.state()["url"])
 
     def add_menu(self, menu: QMenu) -> None:
         state = self.updater.state()
@@ -125,5 +174,6 @@ class UpdateLink(QObject):
     def install(self) -> None:
         if reason := self.updater.install_now():
             self._notify(_text(reason))
+            self._told = ""  # сейчас нельзя — предложим ещё раз, когда будет можно
         else:
             self._quit()

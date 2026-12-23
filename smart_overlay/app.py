@@ -246,9 +246,11 @@ class Controller(QObject):
         self._menu: QMenu | None = None
         self._tray_rebuild = QTimer(self, singleShot=True, interval=0)
         self._tray_rebuild.timeout.connect(self._build_tray_menu)
+        self.update_card = electron_ui.ElectronCard(self._electron, "update")
         self.updates = UpdateLink(
             self.store.get, self._update_busy, lambda: self._electron is not None and self._electron.connected,
-            lambda text: self._tray.showMessage("Smart Overlay", text), app.quit)
+            lambda text: self._tray.showMessage("Smart Overlay", text), app.quit,
+            card=self.update_card, in_meeting=self._meeting_present)
         self.updates.changed.connect(self._tray_rebuild.start)  # метод, а не lambda: сигнал приходит из другого потока
         self._build_tray_menu()
         self._tray.show()
@@ -566,6 +568,7 @@ class Controller(QObject):
             self.offer.resend()
             self.notice.resend()
             self.mismatch.resend()
+            self.update_card.resend()
             if not self.runtime["overlay_visible"]:
                 self.overlay.setVisible(False)
 
