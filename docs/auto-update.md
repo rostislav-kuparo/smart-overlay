@@ -4,9 +4,9 @@
 
 ## Что получает студент
 
-1. Скачивает `SmartOverlay-Setup.zip` (12,5 МБ) по постоянной ссылке
-   `https://github.com/rostislav-kuparo/smart-overlay/releases/latest/download/SmartOverlay-Setup.zip`,
-   распаковывает и запускает `Install Smart Overlay.cmd`. Python, Node.js и права администратора не нужны.
+1. Скачивает и запускает `SmartOverlay-Setup.exe` (12,6 МБ), постоянная ссылка —
+   `https://github.com/rostislav-kuparo/smart-overlay/releases/latest/download/SmartOverlay-Setup.exe`. Запасной путь —
+   `SmartOverlay-Setup.zip` с тем же содержимым: распаковать и запустить `Install Smart Overlay.cmd`. Python, Node.js и права администратора не нужны.
 2. Установщик докачивает остальное и ставит в `%LOCALAPPDATA%\Programs\SmartOverlay`, делает ярлыки.
 3. Дальше программа обновляется сама. Настройки и конспекты (`%APPDATA%\SmartOverlay`, `%LOCALAPPDATA%\SmartOverlay`)
    ни установка, ни обновление, ни удаление не трогают.
@@ -34,6 +34,10 @@ cuBLAS установщик ставит до первого запуска, п�
 - **Обычный Python с python.org (embeddable) и папки**, а не PyInstaller и не один exe. `pythonw.exe` и `python314.dll`
   подписаны Python Software Foundation; самодельный exe без подписи чаще блокируют Defender и SmartScreen. И части
   можно обновлять порознь.
+- **`SmartOverlay-Setup.exe` — только обёртка** (`release/setup.cs`, с 0.4.3): распаковывает тот же архив во временную
+  папку и запускает `installer.py`. Она без подписи, поэтому архив с `.cmd` остаётся запасным путём.
+- **Нужна 64-битная Windows 10 1809 или новее** — это требование Qt 6.12, последней версии Qt с Windows 10. Выше 6.12
+  PySide6 не поднимать, пока у группы есть Windows 10.
 - **Загрузчик на Python, а не на C#** — по той же причине: ярлык ведёт на подписанный `pythonw.exe`.
 - Библиотеки VC++ (`msvcp140.dll` и другие) лежат рядом с Python: на свежей Windows их может не быть.
 
@@ -54,7 +58,7 @@ SmartOverlay\
 | `smart_overlay/launcher.py` | выбор версии, переключение, откат; копия лежит в `boot` |
 | `smart_overlay/update_link.py` | меню трея, уведомления, подтверждение запуска |
 | `release/run.py` | первое, что выполняется в версии: пути к частям и `run.lock` |
-| `release/build.py`, `lock.py`, `smoke.py`, `installer.py`, `install.cmd` | сборка, списки библиотек, проверочный запуск, установщик |
+| `release/build.py`, `lock.py`, `smoke.py`, `installer.py`, `install.cmd`, `setup.cs` | сборка, списки библиотек, проверочный запуск, установщик |
 | `.github/workflows/tests.yml`, `release.yml` | тесты и релиз |
 
 **Проверка.** Через минуту после запуска и раз в 6–6,5 часа, но не чаще раза в 30 минут при частых перезапусках.

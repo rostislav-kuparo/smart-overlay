@@ -78,11 +78,11 @@ class FakeMeeting:
 
 @pytest.fixture
 def automation(monkeypatch):
-    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QApplication
 
     from smart_overlay import autojoin
 
-    QCoreApplication.instance() or QCoreApplication([])
+    QApplication.instance() or QApplication([])  # не QCoreApplication: после него любое окно роняет процесс
     meeting = FakeMeeting()
     monkeypatch.setattr(autojoin.lecture, "find_meeting_window", meeting)
     joined, left = [], []

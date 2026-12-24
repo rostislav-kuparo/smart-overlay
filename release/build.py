@@ -3,6 +3,7 @@
     python release/build.py plan                       — нужен ли релиз (для GitHub Actions)
     python release/build.py build --out ПАПКА          — собрать всё, что изменилось с прошлого релиза
     python release/build.py build --out ПАПКА --local  — то же без оглядки на GitHub; cuBLAS — только с --cublas
+    python release/build.py fetch ПАПКА                — докачать к файлам релиза части из прежних, для smoke.py
 
 Части и их «ключи»: ключ считается из всего, что входит в часть (версия Python, списки библиотек с хэшами, версия
 Electron, RECIPE). Ключ не изменился с прошлого релиза — часть не собирается, манифест указывает на файл прежнего
@@ -35,7 +36,7 @@ PYTHON_VERSION = "3.14.11"
 PYTHON_SHA256 = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VERSION}/python-{PYTHON_VERSION}-embed-amd64.zip"
 RECIPE = {"runtime": 1, "electron": 1, "cublas": 1}  # увеличить, если поменялась сама сборка части
-SETUP_NAME = "SmartOverlay-Setup.zip"
+SETUP_NAME, SETUP_EXE = "SmartOverlay-Setup.zip", "SmartOverlay-Setup.exe"
 PATH_LIMIT = 150  # вместе с C:\Users\…\AppData\Local\Programs\SmartOverlay\components\… должно быть меньше 260
 
 # Не нужно программе: окна на Electron, от Qt — только Core, Gui и Widgets
@@ -266,14 +267,19 @@ def build(out: Path, local: bool, cublas: bool, fetch: bool) -> None:
 
     build_setup(work / "setup", cache)
     pack_setup(work / "setup", files / SETUP_NAME)
+    build_setup_exe(files / SETUP_NAME, files / SETUP_EXE)
     print(f"  установщик: {(files / SETUP_NAME).stat().st_size / 1e6:.1f} МБ")
     (out / "upload.txt").write_text("\n".join(sorted(p.name for p in files.iterdir())) + "\n", encoding="utf-8")
 
-    if fetch:  # для проверочного запуска нужны и части из прежних релизов; cuBLAS без видеокарты не проверить
-        for part in checked["components"]:
-            if part["name"] in reuse and not part["when"]:
-                done = updater.download(updater.GitHubSource(), part, work / "reused")
-                os.replace(done, files / part["file"])
+    if fetch:
+        fetch_reused(files, checked, work / "reused")
+
+
+def fetch_reused(files: Path, manifest: dict, work: Path) -> None:
+    """Для проверочного запуска нужны и части из прежних релизов; cuBLAS без видеокарты не проверить."""
+    for part in manifest["components"]:
+        if not part["when"] and not (files / part["file"]).exists():
+            os.replace(updater.download(updater.GitHubSource(), part, work), files / part["file"])
 
 
 def pack_setup(folder: Path, archive: Path) -> None:
@@ -281,6 +287,16 @@ def pack_setup(folder: Path, archive: Path) -> None:
         for path in sorted(folder.rglob("*")):
             if path.is_file():
                 bundle.write(path, path.relative_to(folder).as_posix())
+
+
+def build_setup_exe(archive: Path, target: Path) -> None:
+    """Тот же установщик одним файлом: архив внутри setup.cs. Компилятор — из самой Windows."""
+    framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
+    subprocess.run([str(framework / "csc.exe"), "/nologo", "/target:exe", "/platform:anycpu", "/optimize+",
+                    "/codepage:65001", "/warnaserror+", f"/out:{target}", f"/resource:{archive},setup.zip",
+                    f"/win32icon:{PROJECT / 'smart_overlay' / 'assets' / 'icon.ico'}",
+                    f"/win32manifest:{HERE / 'setup.manifest'}", "/reference:System.IO.Compression.dll",
+                    "/reference:System.Windows.Forms.dll", str(HERE / "setup.cs")], check=True)
 
 
 def main() -> None:
@@ -292,9 +308,14 @@ def main() -> None:
     make.add_argument("--local", action="store_true", help="не смотреть на прошлый релиз")
     make.add_argument("--cublas", action="store_true", help="с --local: собрать и cuBLAS")
     make.add_argument("--fetch-reused", action="store_true", help="скачать и неизменившиеся части — для smoke.py")
+    more = commands.add_parser("fetch")
+    more.add_argument("files", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
         plan()
+    elif args.command == "fetch":
+        files = args.files.resolve()
+        fetch_reused(files, updater.parse_manifest((files / updater.MANIFEST).read_bytes()), files / "reused")
     else:
         build(args.out.resolve(), args.local, args.cublas, args.fetch_reused)
 

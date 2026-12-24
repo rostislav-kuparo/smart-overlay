@@ -22,13 +22,15 @@ Ukrainian and Russian.*
 
 ## Установка
 
-Нужна Windows 10/11. Видеокарта NVIDIA ускоряет распознавание, но не обязательна: при первом запуске программа сама
+Нужна 64-битная Windows 10 (версия 1809 или новее) или 11. Видеокарта NVIDIA ускоряет распознавание, но не обязательна: при первом запуске программа сама
 подберёт модель под ваш ПК и проверит её скорость ([подробнее](docs/autosetup.md)).
 
-1. Скачайте [SmartOverlay-Setup.zip](https://github.com/rostislav-kuparo/smart-overlay/releases/latest/download/SmartOverlay-Setup.zip)
-   и распакуйте его.
-2. Запустите из папки `Install Smart Overlay.cmd`. Он докачает программу (~270 МБ, с видеокартой NVIDIA — ~810 МБ)
+1. Скачайте [SmartOverlay-Setup.exe](https://github.com/rostislav-kuparo/smart-overlay/releases/latest/download/SmartOverlay-Setup.exe).
+2. Запустите его. Если появится синее окно «Система Windows защитила ваш компьютер», нажмите «Подробнее» →
+   «Выполнить в любом случае»: у программы нет платной подписи издателя. Установщик докачает программу (~270 МБ, с видеокартой NVIDIA — ~810 МБ)
    и добавит ярлыки в меню «Пуск» и на рабочий стол. Python, Node.js и права администратора не нужны.
+   Не запускается `.exe` — возьмите [архив](https://github.com/rostislav-kuparo/smart-overlay/releases/latest/download/SmartOverlay-Setup.zip),
+   распакуйте и запустите `Install Smart Overlay.cmd`: это то же самое.
 3. На экране первого запуска выберите, что должен делать этот ПК. Модель Whisper (до 1,6 ГБ) скачается один раз.
 4. Для ответов на вопросы вставьте в настройках ключ — Gemini ([бесплатно](https://aistudio.google.com/apikey)) или Claude
    ([platform.claude.com](https://platform.claude.com/settings/keys), оплата по токенам).

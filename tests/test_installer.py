@@ -1,14 +1,19 @@
 """Установщик: первая установка, обновление поверх, починка, удаление. Без ярлыков и реестра."""
 
 import json
+import os
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from test_updater import FakeGitHub
 
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent / p) for p in ("release", "smart_overlay")]
+import build  # noqa: E402
 import installer  # noqa: E402
 import launcher  # noqa: E402 — те же файлы, но как в папке boot: без пакета
 import updater  # noqa: E402
@@ -91,3 +96,30 @@ def test_uninstall_removes_only_what_was_installed(tmp_path, releases):
     (root / "заметка.txt").write_text("моя", encoding="utf-8")
     installer.uninstall(root, integration=False)
     assert [p.name for p in root.iterdir()] == ["заметка.txt"]
+
+
+def test_too_old_windows_is_told_so_before_anything_is_written(tmp_path, releases, monkeypatch):
+    root = tmp_path / "Программа"
+    source = releases("1.0.0")
+    monkeypatch.setattr(installer.sys, "getwindowsversion", lambda: SimpleNamespace(build=17134))
+    with pytest.raises(installer.SetupError, match="1809"):
+        installer.install(root, source)
+    assert not root.exists()
+    monkeypatch.setattr(installer.sys, "getwindowsversion", lambda: SimpleNamespace(build=19045))  # Windows 10 22H2
+    assert installer.install(root, source) == "1.0.0"
+
+
+def test_setup_exe_passes_arguments_exit_code_and_cleans_up(tmp_path):
+    """Настоящий exe, но вместо программы внутри — крошечная: печатает, что ей передали."""
+    archive, exe, temp = tmp_path / "setup.zip", tmp_path / "Установщик Setup.exe", tmp_path / "temp"
+    temp.mkdir()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.write(Path(os.environ["SystemRoot"]) / "System32" / "where.exe", "boot/python.exe")
+        bundle.writestr("boot/installer.py", "")
+    build.build_setup_exe(archive, exe)
+    done = subprocess.run([exe, "a b\\"], env={**os.environ, "TEMP": str(temp), "TMP": str(temp)},
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    assert done.returncode == 2  # where.exe не понял ключей — код дошёл до нас
+    assert not list(temp.iterdir())
+    data = exe.read_bytes()
+    assert b'level="asInvoker"' in data and b"8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a" in data

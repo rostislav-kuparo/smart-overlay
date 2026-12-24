@@ -63,8 +63,12 @@ def smoke(files: Path, work: Path, integration: bool) -> None:
     env = {**os.environ, "APPDATA": str(data / "Roaming"), "LOCALAPPDATA": str(data / "Local"),
            "HF_HOME": str(data / "hf")}
     started = time.monotonic()
-    run([setup / "boot" / "python.exe", "-X", "utf8", setup / "boot" / "installer.py", "--root", root, "--from", files,
-         "--no-start", *([] if integration else ["--no-integration"])], env=env, stdout=subprocess.DEVNULL)
+    quiet = {"env": env, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL}
+    run(["cmd.exe", "/d", "/c", setup / "Install Smart Overlay.cmd", "--help"], **quiet)  # из архива — хотя бы открылся
+    run([files / "SmartOverlay-Setup.exe", "--root", root, "--from", files, "--no-start",
+         *([] if integration else ["--no-integration"])], **quiet)
+    if list(Path(tempfile.gettempdir()).glob("SmartOverlaySetup-*")):
+        raise SystemExit("установщик не убрал за собой временную папку")
     version = launcher.read_state(root)["active"]
     print(f"установлено {version} за {time.monotonic() - started:.0f} с", flush=True)
 
@@ -187,6 +191,7 @@ def main() -> None:
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--integration", action="store_true")
     args = parser.parse_args()
+    print("Windows, сборка", sys.getwindowsversion().build, flush=True)
     work = args.work or Path(tempfile.mkdtemp(prefix="smart-overlay-"))
     work.mkdir(parents=True, exist_ok=True)
     try:

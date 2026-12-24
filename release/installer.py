@@ -1,6 +1,6 @@
 """Установка, починка и удаление Smart Overlay на ПК, где нет ни Python, ни Node.js.
 
-Запускает его «Install Smart Overlay.cmd» своим маленьким Python из папки boot. Права администратора не нужны:
+Запускает его SmartOverlay-Setup.exe или «Install Smart Overlay.cmd» своим маленьким Python из папки boot. Права администратора не нужны:
 всё ставится в профиль пользователя. Скачивает те же части и с теми же проверками, что и обновление (updater.py).
 
     --root ПАПКА       куда ставить (обычно %LOCALAPPDATA%\\Programs\\SmartOverlay)
@@ -29,6 +29,7 @@ TASK_NAME = "Smart Overlay — уроки"  # как в smart_overlay/autostart.
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartOverlay"
 BOOT = Path(__file__).resolve().parent
 NETWORK_TRIES = 20
+MIN_BUILD = 17763  # Windows 10 1809: на более старых не работает Qt, а с ним и вся программа
 
 # ru, uk, en
 TEXTS = {
@@ -48,6 +49,9 @@ TEXTS = {
     "removed": ("Программа удалена. Настройки остались в %APPDATA%\\SmartOverlay.",
                 "Програму видалено. Налаштування залишилися в %APPDATA%\\SmartOverlay.",
                 "The app is removed. Your settings are still in %APPDATA%\\SmartOverlay."),
+    "old_windows": ("Нужна Windows 10 версии 1809 или новее. Обновите Windows: Параметры → Обновление и безопасность.",
+                    "Потрібна Windows 10 версії 1809 або новіша. Оновіть Windows: Параметри → Оновлення та захист.",
+                    "Windows 10 version 1809 or later is required. Update Windows: Settings → Update & Security."),
     "foreign": ("В этой папке что-то другое, не трогаю её", "У цій теці щось інше, не чіпаю її",
                 "This folder holds something else, leaving it alone"),
 }
@@ -103,6 +107,8 @@ def _stage(root: Path, manifest: dict, source) -> None:
 
 def install(root: Path, source) -> str:
     """Ставит последнюю версию. Запущенная на уже установленной программе — чинит её. Возвращает версию."""
+    if sys.getwindowsversion().build < MIN_BUILD:
+        raise SetupError(text("old_windows"))
     if root.exists() and any(root.iterdir()) and not (root / "boot").is_dir():
         raise SetupError(f"{text('foreign')}: {root}")
     root.mkdir(parents=True, exist_ok=True)
