@@ -65,6 +65,8 @@ def ctl(qapp, tmp_path, monkeypatch):  # noqa: F811
     c.store, c.pipeline, c.overlay, c._tray = store, FakePipeline(), MagicMock(), MagicMock()
     c.usage, c.glass, c.answers = MagicMock(), MagicMock(), {}
     c.telegram = MagicMock()
+    c.telegram.queue.hold.return_value = c.telegram.can_draft.return_value = False
+    c._share_queue = []
     c._tray_rebuild, c._lecture_timer = MagicMock(), MagicMock()
     c._drain_progress = {}
     c._drain_timer = QTimer(c, interval=10)
@@ -83,6 +85,9 @@ def ctl(qapp, tmp_path, monkeypatch):  # noqa: F811
     c._subject_timer.timeout.connect(c._accept_subject)
     c.subject.dismissed.connect(lambda _: c._subject_timer.stop())
     c.offer, c.notice = electron_ui.ElectronCard(c.host, "offer"), electron_ui.ElectronCard(c.host, "notice")
+    c.share = electron_ui.ElectronCard(c.host, "share")
+    c.share.clicked.connect(c._on_share)
+    c.share.dismissed.connect(lambda: c._on_share("later"))
     c.offer.clicked.connect(c._on_offer)
     c.offer.dismissed.connect(lambda: c._on_offer("later"))
     c.notice.clicked.connect(c._on_notice)
@@ -138,6 +143,10 @@ def test_suggestion_order(ctl):
     assert hint(lesson_preset=ctl.maths["id"], meeting="лекція з Фізики") == ("Матан", "schedule")
     assert hint(lesson_preset="удалён", meeting="лекція з Фізики") == ("Фізика", "remembered")
     assert hint(meeting="Видалена")[0] == "Укр Мова"
+    assert hint(meeting="Фізика (консультація)") == ("Фізика", "named")
+    assert hint(meeting="Українська мова, семінар") == ("Укр Мова", "named")
+    assert hint(meeting="Фізика й укр мова")[1] == "named"  # названы оба — берём более полное название
+    assert hint(meeting="Загальні збори") == ("Укр Мова", "default")
     cfg["presets"]["active"] = ""
     assert hint()[0] is None
     assert subjects.MeetingMemory(memory._path).get("ЛЕКЦІЯ З ФІЗИКИ") == ctl.physics["id"]
@@ -528,3 +537,139 @@ def test_notice_about_minimized_teams(ctl, qapp, monkeypatch):  # noqa: F811
     assert "на языке" in card(ctl, "notice")["text"]
     ctl.stop_lecture()
     assert card(ctl, "notice") is None
+
+
+# ---------- делиться ли конспектом ----------
+
+def share_card(ctl) -> dict | None:
+    last = [m for m in ctl.host.sent if m.get("name") == "share"]
+    return last[-1] if last and last[-1]["action"] == "open" else None
+
+
+def press_share(ctl, value) -> None:
+    ctl.host.event.emit({"type": "card_action", "name": "share", "value": value})
+
+
+def test_stop_asks_before_sharing(ctl):
+    queue = ctl.telegram.queue
+    queue.hold.return_value = True
+    ctl.start_lecture(title="Екологія")
+    assert ctl.telegram.begin.call_args.kwargs == {"ask": True}
+    first = ctl._lecture.recording_id
+    ctl.stop_lecture()
+    card = share_card(ctl)
+    assert "Екологія" in card["text"] and [b["value"] for b in card["buttons"]] == ["no", "yes"]
+    ctl.start_lecture(title="Фізика")  # не ответили, а уже идёт следующая: вопросы по очереди
+    second = ctl._lecture.recording_id
+    ctl.stop_lecture("meeting_ended")
+    assert "Екологія" in share_card(ctl)["text"]
+    press_share(ctl, "no")
+    queue.share.assert_called_once_with(first, False)
+    assert "Фізика" in share_card(ctl)["text"]
+    press_share(ctl, "yes")
+    queue.share.assert_called_with(second, True)
+    assert share_card(ctl) is None
+
+
+def test_closing_the_question_is_not_an_answer(ctl):
+    ctl.telegram.queue.hold.return_value = True
+    ctl.start_lecture()
+    ctl.stop_lecture()
+    press_share(ctl, None)
+    ctl.telegram.queue.share.assert_not_called()
+    assert "настройках" in ctl._tray.showMessage.call_args.args[1] and share_card(ctl) is None
+
+
+def test_no_question_when_nothing_would_be_sent_or_nobody_is_there(ctl):
+    ctl.start_lecture()
+    ctl.stop_lecture()  # отправка выключена
+    assert share_card(ctl) is None
+    queue = ctl.telegram.queue
+    queue.hold.return_value = True
+    ctl.start_lecture("schedule", "Урок", ctl.maths["id"])
+    assert ctl.telegram.begin.call_args.kwargs == {"ask": False}
+    recording = ctl._lecture.recording_id
+    ctl._stop_lesson("schedule")
+    queue.hold.assert_called_with(recording, ask=False)
+    assert share_card(ctl) is None
+    ctl.start_lecture()
+    ctl.stop_lecture("app_exit")  # окна уже закрываются — спросим при следующем запуске
+    assert share_card(ctl) is None
+
+
+def test_schedule_does_not_share_what_it_did_not_start(ctl):
+    """Урок по расписанию кончился, а запись внутри него начали рукой: спрашиваем."""
+    queue = ctl.telegram.queue
+    queue.hold.return_value = True
+    ctl.start_lecture("schedule", "Урок", ctl.maths["id"])
+    ctl.stop_lecture()
+    press_share(ctl, "no")
+    ctl.start_lecture()
+    ctl._stop_lesson("schedule")
+    queue.hold.assert_called_with(queue.hold.call_args.args[0])
+    assert share_card(ctl) is not None
+    press_share(ctl, "yes")
+    ctl.start_lecture()
+    ctl.start_lecture("schedule", "Урок", ctl.maths["id"])  # расписание приняло идущую запись
+    ctl._stop_lesson("schedule")
+    assert queue.hold.call_args.kwargs == {"ask": False} and share_card(ctl) is None
+
+
+def test_card_follows_what_was_decided_elsewhere(ctl):
+    ctl.telegram.queue.waiting.return_value = [{"id": "a", "title": "Екологія", "added": 1}, {"id": "b", "title": "Фізика", "added": 2}]
+    ctl._ask_waiting()
+    ctl._on_share_decided("a")
+    assert "Фізика" in share_card(ctl)["text"]
+    old, new = ctl.store.update(lambda cfg: cfg["telegram"].__setitem__("send", True))
+    ctl._apply(new, old)  # отправку выключили
+    assert share_card(ctl) is None and ctl._share_queue == []
+    ctl._apply(old, new)
+    assert "Екологія" in share_card(ctl)["text"]
+
+
+def test_one_card_at_a_time(ctl, monkeypatch):
+    monkeypatch.setattr(Controller, "_meeting_present", staticmethod(lambda: False))
+    ctl._ask_share("a", "вопрос")
+    ctl._show_offer(0)
+    assert share_card(ctl) is None and ctl.offer.opened
+    ctl._show_share()
+    assert share_card(ctl) is None
+    ctl.offer.close()
+    ctl._watch_meeting()
+    assert share_card(ctl)["text"] == "вопрос"
+
+
+def test_slide_is_replaced_even_if_someone_reads_it(tmp_path):
+    from threading import Timer
+    from PIL import Image
+    path = tmp_path / "001.jpg"
+    path.write_bytes(b"old")
+    reader = path.open("rb")
+    Timer(0.1, reader.close).start()
+    lecture.save_jpeg(Image.new("RGB", (32, 32)), path)
+    assert path.read_bytes()[:2] == b"\xff\xd8"
+
+
+def test_unanswered_recordings_are_asked_about_after_restart(ctl):
+    ctl.telegram.queue.waiting.return_value = [{"id": "a", "title": "Екологія", "added": time.time()}]
+    ctl._ask_waiting()
+    ctl._ask_waiting()  # второй раз о той же не спрашиваем
+    assert "Екологія" in share_card(ctl)["text"]
+    press_share(ctl, "yes")
+    ctl.telegram.queue.share.assert_called_once_with("a", True)
+    assert share_card(ctl) is None
+
+
+def test_draft_button(ctl):
+    ctl.send_draft()  # ничего не пишем
+    ctl.start_lecture()
+    ctl.send_draft()  # запись не для группы
+    ctl.telegram.queue.draft.assert_not_called()
+    ctl.telegram.can_draft.return_value = True
+    ctl.send_draft()
+    ctl.telegram.queue.draft.assert_called_once_with(ctl._lecture.recording_id)
+    assert ctl._lecture is not None and "Передаю" in ctl.status[0]
+    ctl._on_draft_done("")
+    assert "в личку" in ctl.status[0]
+    ctl._on_draft_done("нет сети")
+    assert ctl.status == ("Промежуточный конспект не передан: нет сети", "error")

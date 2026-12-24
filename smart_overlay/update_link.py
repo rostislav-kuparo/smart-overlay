@@ -76,11 +76,13 @@ class UpdateLink(QObject):
 
     def __init__(self, get_config: Callable[[], dict], busy: Callable[[], str], healthy: Callable[[], bool],
                  notify: Callable[[str], None], quit_app: Callable[[], None], updater: Updater | None = None,
-                 card=None, in_meeting: Callable[[], bool] = lambda: False):
+                 card=None, in_meeting: Callable[[], bool] = lambda: False,
+                 occupied: Callable[[], bool] = lambda: False):
         """card — окошко ElectronCard с предложением обновиться; без него — уведомление Windows. in_meeting — открыта ли
-        встреча: поверх неё окошко не показываем, даже если запись не идёт."""
+        встреча: поверх неё окошко не показываем, даже если запись не идёт. occupied — на его месте уже другой вопрос."""
         super().__init__()
         self._card, self._in_meeting, self._config = card, in_meeting, get_config
+        self._occupied = occupied
         if card is not None:
             card.clicked.connect(self._on_card)
             self.changed.connect(self._tell)  # скачалось — говорим сразу, а не через минуту
@@ -136,7 +138,7 @@ class UpdateLink(QObject):
             return  # скажем, когда скачается
         if self._card is None:
             self._notify(_text(key, v=version))
-        elif self._in_meeting():
+        elif self._in_meeting() or self._occupied():
             return
         else:
             action = "install" if state["pending"] else \

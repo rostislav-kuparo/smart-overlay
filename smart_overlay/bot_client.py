@@ -108,8 +108,17 @@ class BotClient:
     def create(self, start: dict, subject: dict | None) -> str:
         return str(self._call("POST", "/recordings", json={"start": start, "subject": subject}).get("status", ""))
 
-    def heartbeat(self, recording_id: str, t: float, subject_id: str | None) -> None:
-        self._call("POST", f"/recordings/{recording_id}/heartbeat", json={"t": round(t, 1), "subject_id": subject_id})
+    def heartbeat(self, recording_id: str, t: float, subject_id: str | None) -> bool:
+        """True — человек попросил в боте промежуточный конспект."""
+        reply = self._call("POST", f"/recordings/{recording_id}/heartbeat",
+                           json={"t": round(t, 1), "subject_id": subject_id})
+        return bool(reply.get("draft"))
+
+    def draft(self, recording_id: str) -> None:
+        self._call("POST", f"/recordings/{recording_id}/draft")
+
+    def withdraw(self, recording_id: str) -> None:
+        self._call("DELETE", f"/recordings/{recording_id}")
 
     def put_journal(self, recording_id: str, data: bytes) -> None:
         self._call("PUT", f"/recordings/{recording_id}/journal", content=data, timeout=UPLOAD_TIMEOUT,

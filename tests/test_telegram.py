@@ -639,3 +639,150 @@ def test_notes_in_the_context_of_answers(notes, monkeypatch):
     assert [f.text for f in llm.build_pack(notes.store.get()).whole] == ["Своя, вже в групі", "Своя, в групі немає"]
     notes.link.sync_notes()
     assert not texts(notes)
+
+
+# ---------- промежуточный конспект и «делиться или нет» ----------
+
+@pytest.fixture
+def live(world, monkeypatch):
+    """Урок идёт, перед отправкой спросим. done — чем кончились просьбы о промежуточном конспекте."""
+    world.done = []
+    world.link.queue._on_draft = world.done.append
+    world.folder = make_lecture(world.root, stop=False)
+    world.link.begin(SimpleNamespace(recording_id=RID, folder=world.folder, title="Історія", elapsed=5.0,
+                                     subject_id="s-1", subject_name="Історія", confirmed=True), ask=True)
+    world.step()
+    world.server.calls.clear()
+    original = FakeServer.__call__
+
+    def call(self, request):
+        path = request.url.path.removeprefix("/api/v1")
+        if not self.fail and (path.endswith("/draft") or request.method == "DELETE" and "/recordings/" in path):
+            self.calls.append(f"{request.method} {path}")
+            return httpx.Response(204)
+        return original(self, request)
+
+    monkeypatch.setattr(FakeServer, "__call__", call)
+    return world
+
+
+def close(world):
+    with (world.folder / "events.jsonl").open("a", encoding="utf-8") as f:
+        f.write('{"type": "stop", "t": 9, "reason": "user"}\n')
+    world.link.finished(RID)
+
+
+def test_draft_leaves_the_recording_open(live):
+    assert live.link.can_draft(RID) and live.link.queue.draft(RID)
+    item = live.step()
+    assert item["state"] == "recording" and live.done == [""]
+    assert live.server.calls[-2:] == [f"PUT /recordings/{RID}/journal", f"POST /recordings/{RID}/draft"]
+    assert set(live.server.files) == {"journal", "slides/001.jpg", "slides/002.jpg"}
+    assert b"monitor" not in live.server.files["journal"] and not live.server.sent("complete")
+    # второй раз уходит только то, что изменилось
+    (live.folder / "slides/002.jpg").write_bytes(jpeg((1, 2, 3)))
+    live.server.calls.clear()
+    live.link.queue.draft(RID)
+    live.step()
+    assert live.server.sent("PUT .*slides/") == 1 and live.server.files["slides/002.jpg"] == jpeg((1, 2, 3))
+
+
+def test_slide_that_grew_after_the_draft_is_replaced_at_the_end(live):
+    live.link.queue.draft(RID)
+    live.step()
+    (live.folder / "slides/001.jpg").write_bytes(jpeg((9, 9, 9)))
+    close(live)
+    live.link.queue.share(RID, True)
+    assert live.step()["state"] == "watching"
+    assert live.server.files["slides/001.jpg"] == jpeg((9, 9, 9)) and b'"stop"' in live.server.files["journal"]
+
+
+def test_bot_asks_for_the_draft(live):
+    live.server.fail = [("heartbeat", httpx.Response(200, json={"draft": True}))]
+    live.step(60)
+    assert live.server.sent("/draft$") == 1 and live.done == []  # просили в боте — там и ответят
+
+
+def test_failed_draft_is_reported_and_not_repeated(live):
+    live.server.fail = [("journal", httpx.ConnectError("x"))]
+    live.link.queue.draft(RID)
+    live.step()
+    assert live.done == ["offline"]
+    live.step(60)
+    assert not live.server.sent("/draft$")
+
+
+def test_draft_needs_a_live_shared_recording(live):
+    assert not live.link.queue.draft("другая")
+    close(live)
+    assert not live.link.can_draft(RID) and not live.link.queue.draft(RID)
+
+
+def test_nothing_is_published_until_the_person_answers(live):
+    assert live.link.queue.hold(RID)
+    close(live)
+    assert live.step()["state"] == "ask" and live.step(100_000)["state"] == "ask"
+    assert not live.server.sent("PUT|complete")
+    live.program()  # перезапуск: вопрос остаётся
+    assert [i["title"] for i in live.link.queue.waiting()] == ["Історія"]
+    assert live.link.action("retry", {}) == "" and live.step()["state"] == "ask"  # «повторить всё» — не согласие
+    assert live.link.action("share", {"id": RID, "value": True}) == ""
+    assert live.step()["state"] == "watching" and not live.link.queue.waiting()
+
+
+def test_answer_may_come_before_the_last_phrases(live):
+    live.link.queue.share(RID, True)
+    assert live.step()["state"] == "recording"
+    close(live)
+    assert live.step()["state"] == "watching"
+
+
+def test_declined_recording_is_erased_from_the_server(live):
+    live.link.queue.draft(RID)
+    live.step()
+    live.link.queue.share(RID, False)
+    live.server.fail = [("DELETE", httpx.Response(404, text="404 page not found"))]  # прокси: сервер перезапускается
+    assert live.step()["state"] == "declining"
+    close(live)
+    item = live.step(60)
+    assert item["state"] == "declined" and live.server.sent("DELETE") == 2 and not live.server.sent("complete")
+    live.server.calls.clear()
+    live.step(100_000)
+    assert not live.server.sent("recordings") and (live.folder / "events.jsonl").exists()
+    live.link.action("retry", {"id": RID})  # передумали
+    assert live.step()["state"] == "watching" and live.server.sent("PUT .*slides/") == 2
+
+
+def test_declining_what_the_server_never_saw(live):
+    live.server.fail = [("DELETE", error(404, "not_found"))]
+    live.link.queue.share(RID, False)
+    assert live.step()["state"] == "declined"
+
+
+def test_turning_sending_off_and_on_keeps_the_question(live):
+    live.link.queue.draft(RID)
+    live.step()
+    live.link.action("send", {"value": False})
+    live.link.action("send", {"value": True})
+    live.link.action("retry", {"id": RID})
+    assert live.link.queue.hold(RID)
+    close(live)
+    assert live.step()["state"] == "ask" and not live.server.sent("complete")
+    live.link.action("send", {"value": False})
+    live.link.queue.share(RID, False)  # ответили, пока отправка выключена
+    live.link.action("send", {"value": True})
+    assert live.step()["state"] == "declined" and live.server.sent("DELETE") == 1
+
+
+def test_answer_in_settings_is_told_to_the_program(live):
+    told = []
+    live.link.queue._on_decided = told.append
+    live.link.action("share", {"id": RID, "value": True})
+    live.link.action("share", {"id": RID, "value": False})  # уже решено
+    assert told == [RID]
+
+
+def test_scheduled_recording_goes_without_a_question(live):
+    assert live.link.queue.hold(RID, ask=False)
+    close(live)
+    assert live.step()["state"] == "watching" and not live.link.queue.hold(RID)

@@ -2,11 +2,12 @@
 
 import json
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import APP_DIR, find_preset
+from .config import APP_DIR, find_preset, visible_presets
 
 log = logging.getLogger(__name__)
 
@@ -17,7 +18,7 @@ MEMORY_LIMIT = 200  # встреч; самые давние забываются
 @dataclass(frozen=True)
 class Suggestion:
     preset: dict | None  # None — подсказать нечего
-    source: str  # schedule | remembered | default — он и пишется в журнал, если с подсказкой согласились
+    source: str  # schedule | remembered | named | default — он и пишется в журнал, если с подсказкой согласились
 
 
 class MeetingMemory:
@@ -61,9 +62,22 @@ class MeetingMemory:
                 log.exception("Не удалось запомнить предмет встречи")
 
 
+def named_in(cfg: dict, meeting: str) -> str:
+    """id предмета, названного в самой встрече: «Вища математика (консультація)», «Українська мова» для «Укр Мова»."""
+    said = re.findall(r"\w+", meeting.lower())
+    found: list[tuple[int, str]] = []
+    for preset in visible_presets(cfg):
+        words = [w for w in re.findall(r"\w+", preset["name"].lower()) if len(w) > 2]
+        if words and all(any(s.startswith(w) or (len(s) > 3 and w.startswith(s)) for s in said) for w in words):
+            found.append((len(words), preset["id"]))
+    best = [pid for size, pid in found if size == max(found)[0]]
+    return best[0] if len(best) == 1 else ""
+
+
 def suggest(cfg: dict, memory: MeetingMemory, lesson_preset: str = "", meeting: str = "") -> Suggestion:
-    """Урок расписания → запомненное название встречи → активный пресет. Удалённые пресеты пропускаются."""
+    """Урок расписания → запомненное название встречи → предмет в самом названии → активный пресет. Удалённые пресеты пропускаются."""
     for preset_id, source in ((lesson_preset, "schedule"), (memory.get(meeting), "remembered"),
+                              (named_in(cfg, meeting), "named"),
                               (cfg["presets"]["active"], "default")):
         if (preset := find_preset(cfg, preset_id)) is not None:
             return Suggestion(preset, source)

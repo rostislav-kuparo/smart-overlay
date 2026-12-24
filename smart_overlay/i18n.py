@@ -164,6 +164,29 @@ MESSAGES: dict[str, T] = {
                              "Auto-answers off: answering only when you press Ask. Click to turn on"),
     "toolbar.lecture_start": T("Записывать конспект урока", "Записувати конспект уроку", "Record lecture notes"),
     "toolbar.lecture_stop": T("Закончить конспект", "Закінчити конспект", "Finish the notes"),
+    "toolbar.draft": T("Прислать конспект в бот сейчас, не останавливая запись",
+                       "Надіслати конспект у бот зараз, не зупиняючи запис",
+                       "Send the notes so far to the bot without stopping the recording"),
+    "tray.draft": T("Прислать конспект в бот сейчас", "Надіслати конспект у бот зараз", "Send the notes so far to the bot"),
+    "draft.sending": T("Передаю промежуточный конспект…", "Передаю проміжний конспект…", "Sending the notes so far…"),
+    "draft.sent": T("Конспект передан: бот пришлёт файл вам в личку. Запись продолжается",
+                    "Конспект передано: бот надішле файл вам в особисті. Запис триває",
+                    "Sent: the bot will message you the file. Still recording"),
+    "draft.failed": T("Промежуточный конспект не передан: {error}", "Проміжний конспект не передано: {error}",
+                      "Couldn't send the notes so far: {error}"),
+    "share.title": T("Поделиться конспектом с группой?", "Поділитися конспектом із групою?", "Share these notes with the group?"),
+    "share.text": T(
+        "«{title}», {length}. Бот опубликует конспект в теме предмета. Если не делиться, он останется только на этом ПК.",
+        "«{title}», {length}. Бот опублікує конспект у темі предмета. Якщо не ділитися, він залишиться лише на цьому ПК.",
+        "“{title}”, {length}. The bot will post the notes in the subject's topic. Otherwise they stay on this PC only."),
+    "share.length": T("запись {time}, слайдов: {slides}", "запис {time}, слайдів: {slides}", "{time} recorded, slides: {slides}"),
+    "share.date": T("запись от {date}", "запис від {date}", "recorded {date}"),
+    "share.yes": T("Поделиться", "Поділитися", "Share"),
+    "share.no": T("Не делиться", "Не ділитися", "Don't share"),
+    "share.later": T("Решить позже", "Вирішити пізніше", "Decide later"),
+    "share.left": T("Конспект пока не отправлен. Решить можно в настройках, раздел «Telegram».",
+                    "Конспект поки не надіслано. Вирішити можна в налаштуваннях, розділ «Telegram».",
+                    "The notes haven't been sent. You can decide in Settings → Telegram."),
     "toolbar.lecture_hidden": T("; окно встречи свёрнуто — слайды не снимаются",
                                 "; вікно зустрічі згорнуте — слайди не знімаються",
                                 "; the meeting window is minimized, so no slides are captured"),
@@ -210,6 +233,7 @@ MESSAGES: dict[str, T] = {
     "subject.schedule": T("по расписанию", "за розкладом", "on the schedule"),
     "subject.remembered": T("как в прошлый раз на этой встрече", "як минулого разу на цій зустрічі",
                             "same as last time in this meeting"),
+    "subject.named": T("по названию встречи", "за назвою зустрічі", "from the meeting name"),
     "subject.default": T("активный предмет", "активний предмет", "active subject"),
     "subject.current": T("выбран сейчас", "вибрано зараз", "chosen now"),
     "subject.accept_in": T("Выберется само через {seconds} с", "Вибереться саме через {seconds} с",
@@ -612,13 +636,16 @@ MESSAGES: dict[str, T] = {
         "Disconnect this PC from the group? Lectures not sent yet will stay on this PC and won't go to the group."),
     "web.tg_send": T("Отправлять лекции в группу", "Надсилати лекції в групу", "Send lectures to the group"),
     "web.tg_send_what": T(
-        "После каждой записанной лекции на сервер бота уходят: расшифровка речи (всё, что было слышно на ПК), слайды с "
+        "Когда вы останавливаете запись, программа спрашивает, поделиться ли конспектом; записи по расписанию отправляются "
+        "без вопроса. Если да, на сервер бота уходят: расшифровка речи (всё, что было слышно на ПК), слайды с "
         "демонстрации экрана, название встречи, предмет и время ваших отметок. Сервер передаёт текст ИИ (Claude) для "
         "выжимки и публикует конспект в теме предмета — его увидят все участники группы.",
-        "Після кожної записаної лекції на сервер бота надсилаються: розшифровка мовлення (усе, що було чутно на ПК), "
+        "Коли ви зупиняєте запис, програма питає, чи поділитися конспектом; записи за розкладом надсилаються без "
+        "запитання. Якщо так, на сервер бота надсилаються: розшифровка мовлення (усе, що було чутно на ПК), "
         "слайди з демонстрації екрана, назва зустрічі, предмет і час ваших позначок. Сервер передає текст ШІ (Claude) "
         "для витягу й публікує конспект у темі предмета — його побачать усі учасники групи.",
-        "After each recorded lecture the bot's server receives: the transcript (everything heard on this PC), slides from "
+        "When you stop a recording, the app asks whether to share it; scheduled recordings are sent without asking. "
+        "If you do, the bot's server receives: the transcript (everything heard on this PC), slides from "
         "the screen share, the meeting name, the subject and the times of your marks. The server passes the text to an AI "
         "(Claude) for a summary and posts the notes in the subject's topic — every group member will see them."),
     "web.tg_send_not": T(
@@ -649,6 +676,8 @@ MESSAGES: dict[str, T] = {
     "web.tg_queue": T("Отправка лекций", "Надсилання лекцій", "Lecture uploads"),
     "web.tg_open": T("Открыть пост", "Відкрити допис", "Open the post"),
     "web.tg_retry": T("Повторить", "Повторити", "Try again"),
+    "web.tg_share_yes": T("Поделиться", "Поділитися", "Share"),
+    "web.tg_share_no": T("Не делиться", "Не ділитися", "Don't share"),
     "web.tg_remove": T("Убрать", "Прибрати", "Remove"),
     "web.tg_remove_confirm": T(
         "Не отправлять эту лекцию? Запись останется на диске. То, что сервер уже принял, этим не отзывается.",
@@ -659,6 +688,11 @@ MESSAGES: dict[str, T] = {
         "ПК від'єднано, але сервер не відповів. Перевірте в боті командою /devices, що цього ПК там більше немає.",
         "Disconnected, but the server did not respond. Use /devices in the bot to check this PC is no longer listed."),
     "tg.state.recording": T("Идёт запись", "Триває запис", "Recording"),
+    "tg.state.ask": T("Ждёт вашего решения: поделиться с группой?", "Чекає на ваше рішення: поділитися з групою?",
+                      "Waiting for you: share with the group?"),
+    "tg.state.declining": T("Не отправляется, стираю переданное с сервера", "Не надсилається, стираю передане із сервера",
+                            "Not shared, removing what was sent from the server"),
+    "tg.state.declined": T("Вы решили не делиться", "Ви вирішили не ділитися", "You chose not to share"),
     "tg.state.queued": T("Ждёт отправки", "Чекає на надсилання", "Waiting to be sent"),
     "tg.state.retry": T("Не отправлена, повтор в {time}", "Не надіслано, повтор о {time}", "Not sent, next try at {time}"),
     "tg.state.sending": T("Отправляется", "Надсилається", "Sending"),
@@ -701,6 +735,8 @@ MESSAGES: dict[str, T] = {
                                   "too many attempts — wait 15 minutes"),
     "tg.err.daily_limit": T("на сегодня лимит записей исчерпан", "на сьогодні ліміт записів вичерпано",
                             "today's recording limit is reached"),
+    "tg.err.too_many_drafts": T("слишком много промежуточных конспектов — подождите", "забагато проміжних конспектів — зачекайте",
+                                "too many requests for the notes so far — wait a while"),
     "tg.err.device_quota": T("на сервере закончилось место для этого ПК", "на сервері закінчилося місце для цього ПК",
                              "this PC's space on the server is full"),
     "tg.err.storage_full": T("на сервере нет места", "на сервері немає місця", "the server is out of space"),

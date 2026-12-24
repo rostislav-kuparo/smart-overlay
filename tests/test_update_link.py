@@ -179,3 +179,18 @@ def test_button_explains_why_not_now(made, reason):
     updater.reason = ""
     link.install()
     assert quits == [1]
+
+
+def test_card_waits_while_another_question_is_there(made):
+    from unittest.mock import MagicMock
+
+    link, updater, *_ = made
+    busy = [True]
+    link._card, link._occupied = MagicMock(opened=False), lambda: busy[0]
+    link._config = lambda: {"overlay": {}}
+    updater.info |= {"pending": "1.1.0"}
+    link._tell()
+    link._card.open.assert_not_called()
+    busy[0] = False
+    link._tell()
+    link._card.open.assert_called_once()

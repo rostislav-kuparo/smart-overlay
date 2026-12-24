@@ -35,7 +35,7 @@ html, body {
   display: flex;
   flex-direction: column;
   /* Ширина постоянная: длинное состояние обрезается, а не раздвигает панель, и она не прыгает по экрану */
-  width: calc(var(--fs) * 16 + 396px - var(--folded, 0) * 32px);
+  width: calc(var(--fs) * 16 + 396px + var(--extra, 0) * 32px - var(--folded, 0) * 32px);
   -webkit-app-region: drag;
 }
 

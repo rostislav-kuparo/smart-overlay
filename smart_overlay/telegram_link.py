@@ -37,7 +37,9 @@ def error_text(code: str) -> str:
 class TelegramLink:
     def __init__(self, store: ConfigStore, on_changed: Callable[[dict, dict], None], account_path: Path = ACCOUNT_PATH,
                  queue_path: Path = QUEUE_PATH, transport=None, on_notice: Callable[[str], None] = lambda text: None,
-                 notes: group_notes.GroupNotes | None = None, on_notes: Callable[[], None] = lambda: None):
+                 notes: group_notes.GroupNotes | None = None, on_notes: Callable[[], None] = lambda: None,
+                 on_draft: Callable[[str], None] = lambda error: None,
+                 on_decided: Callable[[str], None] = lambda recording_id: None):
         self._store, self._on_changed, self._transport = store, on_changed, transport
         self._on_notice = on_notice  # то, что человеку надо узнать, даже если окно настроек закрыто
         self.notes = notes or group_notes.shared()
@@ -45,7 +47,7 @@ class TelegramLink:
         self._notes_at = 0.0  # time.monotonic() следующего вопроса о конспектах
         self.account = Account(account_path)
         self.queue = UploadQueue(self._client, lambda: self.sending, lambda: self.target, self._refused, self._tick,
-                                 queue_path)
+                                 queue_path, on_draft=lambda code: on_draft(error_text(code)), on_decided=on_decided)
         self.problem = ""  # unauthorized | upgrade_required: дальше без человека нельзя
         self._subjects: list[dict] = []
         self._sync_error = ""
@@ -72,10 +74,13 @@ class TelegramLink:
     def stop(self) -> None:
         self.queue.stop()
 
-    def begin(self, recorder) -> None:
-        """Урок начался. В очередь он попадает, только если отправка уже включена."""
+    def begin(self, recorder, ask: bool = False) -> None:
+        """Урок начался. В очередь он попадает, только если отправка уже включена. ask — перед отправкой спросить."""
         if self.sending:
-            self.queue.begin(recorder)
+            self.queue.begin(recorder, ask)
+
+    def can_draft(self, recording_id: str) -> bool:
+        return self.sending and not self.problem and self.queue.is_live(recording_id)
 
     def finished(self, recording_id: str) -> None:
         self.queue.finished(recording_id)
@@ -189,6 +194,7 @@ class TelegramLink:
         handler = {
             "pair": self._pair, "unpair": self._unpair, "send": self._set_send, "sync": self._sync_now,
             "link": self._link_subject, "retry": self._retry, "remove": self._remove,
+            "share": self._share,
         }.get(name)
         if handler is None:
             return None
@@ -297,6 +303,10 @@ class TelegramLink:
             raise BotError("turned_off" if self.account.linked else "not_linked")
         self._clear_upgrade()
         self.queue.retry(str(body.get("id") or ""))
+        return ""
+
+    def _share(self, body: dict) -> str:
+        self.queue.share(str(body.get("id") or ""), body.get("value") is True)
         return ""
 
     def _remove(self, body: dict) -> str:

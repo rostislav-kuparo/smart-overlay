@@ -53,6 +53,9 @@ EXIT_DRAIN_S = 60  # а при выходе из программы — не б�
 
 class Controller(QObject):
     settings_changed = Signal(object, object)  # (было, стало) — из потока веб-сервера в GUI-поток
+    draft_done = Signal(str)  # промежуточный конспект передан ("") или почему нет
+    share_decided = Signal(str)  # о записи решили без карточки: в настройках
+    share_waiting = Signal()  # после запуска: есть записи, о которых не решили, делиться ли ими
     telegram_notice = Signal(str)  # отправка лекций в группу остановилась — нужен человек
     notes_changed = Signal()  # у активного предмета новые конспекты группы
     meeting_checked = Signal(object, object)  # окно встречи Teams; на ней ли уже человек (None — не понять)
@@ -107,6 +110,7 @@ class Controller(QObject):
         self.overlay.provider_clicked.connect(self.switch_provider)
         self.overlay.preset_clicked.connect(self._next_preset)
         self.overlay.lecture_clicked.connect(self.toggle_lecture)
+        self.overlay.draft_clicked.connect(self.send_draft)
         self.overlay.answers_clicked.connect(self.toggle_answers)
         self.overlay.picked.connect(self._on_picked)
         self.overlay.set_preset(preset_name(cfg, cfg["presets"]["active"]))
@@ -157,6 +161,13 @@ class Controller(QObject):
         self.notice = electron_ui.ElectronCard(self._electron, "notice")
         self.notice.clicked.connect(self._on_notice)
         self.notice.dismissed.connect(lambda: self._on_notice("ok"))
+        self._share_queue: list[tuple[str, str]] = []  # (id записи, текст карточки): спрашиваем по одной
+        self.share = electron_ui.ElectronCard(self._electron, "share")
+        self.share.clicked.connect(self._on_share)
+        self.share.dismissed.connect(lambda: self._on_share("later"))
+        self.share_waiting.connect(self._ask_waiting)
+        self.share_decided.connect(self._on_share_decided)
+        self.draft_done.connect(self._on_draft_done)
         self.lectures_recovered.connect(
             lambda names: self._tray.showMessage("Smart Overlay", msg("lecture.recovered", names=names)))
         self.lecture_done.connect(self._on_lecture_done)
@@ -198,7 +209,8 @@ class Controller(QObject):
         self.pipeline = Pipeline(cfg, self.events, self.history, self.usage, self.setup)
         self._update_answers_view(cfg)
         self.telegram = TelegramLink(self.store, self.settings_changed.emit, on_notice=self.telegram_notice.emit,
-                                     on_notes=self.notes_changed.emit)
+                                     on_notes=self.notes_changed.emit, on_draft=self.draft_done.emit,
+                                     on_decided=self.share_decided.emit)
         self.notes_changed.connect(lambda: self.pipeline.reload_context())
         self.telegram_notice.connect(lambda text: self._tray.showMessage("Smart Overlay", text))
         self.server = SettingsServer(
@@ -250,7 +262,8 @@ class Controller(QObject):
         self.updates = UpdateLink(
             self.store.get, self._update_busy, lambda: self._electron is not None and self._electron.connected,
             lambda text: self._tray.showMessage("Smart Overlay", text), app.quit,
-            card=self.update_card, in_meeting=self._meeting_present)
+            card=self.update_card, in_meeting=self._meeting_present,
+            occupied=lambda: self.share.opened or self.offer.opened)
         self.updates.changed.connect(self._tray_rebuild.start)  # метод, а не lambda: сигнал приходит из другого потока
         self._build_tray_menu()
         self._tray.show()
@@ -311,6 +324,8 @@ class Controller(QObject):
             self.pipeline.update_config(new)
         if old["schedule"] != new["schedule"]:
             self._update_autostart(new)
+        if old["telegram"]["send"] != new["telegram"]["send"]:
+            self._share_switched(new["telegram"]["send"])
         if old["overlay"] != new["overlay"]:
             self.overlay.apply_config(new["overlay"])
             for window in self.answers.values():
@@ -566,6 +581,7 @@ class Controller(QObject):
             self._tray.resend()
             self.subject.resend()
             self.offer.resend()
+            self.share.resend()
             self.notice.resend()
             self.mismatch.resend()
             self.update_card.resend()
@@ -609,6 +625,7 @@ class Controller(QObject):
             "history": msg("toolbar.history"), "settings": msg("overlay.settings"),
             "provider": msg("toolbar.provider"), "preset": msg("toolbar.preset"),
             "lecture_start": msg("toolbar.lecture_start"), "lecture_stop": msg("toolbar.lecture_stop"),
+            "draft": msg("toolbar.draft"),
             "no_preset": msg("tray.no_preset"), "subject": msg("toolbar.subject"),
             "subject_unset": msg("toolbar.subject_unset"), "subject_confirm": msg("toolbar.subject_confirm"),
             "subject_name": msg("toolbar.subject_name"), "subject_none": msg("subject.none"),
@@ -647,7 +664,8 @@ class Controller(QObject):
 
     @Slot(str)
     def _stop_lesson(self, reason: str) -> None:
-        self.stop_lecture(reason)  # конспект прикрепится к предмету записи: он запомнен в ней
+        # Без вопроса — только запись самого расписания: начатую рукой во время урока оно лишь останавливает
+        self.stop_lecture(reason, self._lecture is not None and self._lecture.recording_id == self._scheduled)  # конспект прикрепится к предмету записи: он запомнен в ней
         previous, self._lesson_preset = self._lesson_preset, None
         cfg = self.store.get()
         if previous is not None and cfg["presets"]["active"] == self._lesson_active and (not previous or find_preset(cfg, previous) is not None):
@@ -823,6 +841,8 @@ class Controller(QObject):
         self._add_check(menu, "tray.lecture", self._lecture is not None, lambda _on: self.toggle_lecture())
         if self._lecture is not None:
             menu.addAction(msg("tray.lecture_mark"), self.mark_lecture)
+            if self.telegram.can_draft(self._lecture.recording_id):
+                menu.addAction(msg("tray.draft"), self.send_draft)
         menu.addAction(msg("tray.lecture_folder"), self.open_lectures_folder)
         self._add_glass_menu(menu, cfg)
         if self._closed_answers:
@@ -949,6 +969,7 @@ class Controller(QObject):
         return bool(hwnd) or minimized
 
     def _watch_meeting(self) -> None:
+        self._show_share()
         present = self._meeting_present()
         if not present:
             self._meeting_missing += 1
@@ -1020,12 +1041,15 @@ class Controller(QObject):
         self._show_offer(hwnd)
 
     def _show_offer(self, hwnd: int) -> None:
+        self.share.close()  # вопрос о прошлой записи подождёт: пара уже идёт
         cfg, meeting = self.store.get(), self._meeting_name()
         hint = subjects.suggest(cfg, self._meetings, self._lesson_now(cfg), meeting)
         suggested = hint.preset["id"] if hint.preset else ""
+        shown = visible_presets(cfg)
+        several = len({p["group_name"] for p in shown if p["group_name"]}) > 1  # одна группа — повторять её незачем
         items = [{"value": "subject:" + p["id"], "label": p["name"], "suggested": p["id"] == suggested,
-                  "note": msg(f"subject.{hint.source}") if p["id"] == suggested else p["group_name"]}
-                 for p in visible_presets(cfg)]
+                  "note": msg(f"subject.{hint.source}") if p["id"] == suggested else p["group_name"] if several else ""}
+                 for p in shown]
         items.sort(key=lambda item: not item["suggested"])
         buttons = [{"value": "later", "label": msg("offer.later")},
                    {"value": "subject:", "label": msg("offer.no_subject" if items else "offer.record"),
@@ -1086,8 +1110,11 @@ class Controller(QObject):
         picked = hint.source == "picked"
         recorder.set_subject(hint.preset, "picked" if picked else "unconfirmed")
         self.offer.close()
-        self.telegram.begin(recorder)
+        # Урок по расписанию может закончиться без человека у ПК: такой уходит без вопроса
+        self.telegram.begin(recorder, ask=trigger != "schedule")
         self._lecture = recorder
+        if trigger == "schedule":
+            self._scheduled = recorder.recording_id
         if picked:
             self._meetings.remember(meeting, subject)
             self._activate(subject)
@@ -1112,6 +1139,7 @@ class Controller(QObject):
         """Начался урок по расписанию, а запись уже идёт: дальше ею управляет расписание, предмет — урока."""
         recorder = self._lecture
         log.info("Урок по расписанию: запись уже идёт — продолжаю её")
+        self._scheduled = recorder.recording_id
         self._auto_lecture = False
         self._lesson_hint = lesson_preset
         hint = subjects.suggest(cfg, self._meetings, lesson_preset, recorder.meeting)
@@ -1241,13 +1269,18 @@ class Controller(QObject):
 
     # ---------- конец записи ----------
 
-    def stop_lecture(self, reason: str = "user") -> None:
+    def stop_lecture(self, reason: str = "user", scheduled: bool = False) -> None:
         """Останавливает запись. Последние фразы ещё могут распознаваться: журнал закроется, когда они придут
         (_on_drained), — интерфейс всё это время работает, и можно начать новую запись."""
         recorder, self._lecture = self._lecture, None
         if recorder is None:
             return
         recorder.cut()
+        if scheduled:
+            self.telegram.queue.hold(recorder.recording_id, ask=False)
+        elif reason != "app_exit" and self.telegram.queue.hold(recorder.recording_id) and self.telegram.sending:
+            length = msg("share.length", time=lecture_notes.clock(recorder.elapsed), slides=recorder.slides)
+            self._ask_share(recorder.recording_id, msg("share.text", title=recorder.title, length=length))
         self._subject_timer.stop()
         self.subject.close()
         self._lesson_hint = ""
@@ -1263,6 +1296,72 @@ class Controller(QObject):
         self._drain_progress[recorder.recording_id] = (now, now, None)
         self._drain_timer.start()
         self.pipeline.drain(recorder.recording_id)
+
+    # ---------- делиться ли конспектом ----------
+
+    _scheduled = ""  # запись, которую начало или приняло расписание
+    update_card = None
+
+    def _ask_share(self, recording: str, text: str) -> None:
+        if all(recording != waiting for waiting, _ in self._share_queue):
+            self._share_queue.append((recording, text))
+        self._show_share()
+
+    def _show_share(self) -> None:
+        """Карточки по центру — по одной: пока там другая, ждём (_watch_meeting зовёт нас снова)."""
+        if self.share.opened or not self._share_queue or self._exiting or self.offer.opened \
+                or self.update_card is not None and self.update_card.opened:
+            return
+        buttons = [{"value": "no", "label": msg("share.no")},
+                   {"value": "yes", "label": msg("share.yes"), "primary": True}]
+        self.share.open(msg("share.title"), self._share_queue[0][1], buttons, msg("share.later"),
+                        self.store.get()["overlay"])
+
+    @Slot(str)
+    def _on_share(self, value: str) -> None:
+        """Крестик — не ответ: запись не уходит и ждёт решения в настройках, а при следующем запуске спросим снова."""
+        if not self._share_queue:
+            return
+        recording, _ = self._share_queue.pop(0)
+        if value == "later":
+            self._tray.showMessage("Smart Overlay", msg("share.left"))
+        else:
+            self.telegram.queue.share(recording, value == "yes")
+        self._show_share()
+
+    @Slot(str)
+    def _on_share_decided(self, recording: str) -> None:
+        shown = self._share_queue[0][0] if self._share_queue else ""
+        self._share_queue = [entry for entry in self._share_queue if entry[0] != recording]
+        if recording == shown:
+            self.share.close()
+        self._show_share()
+
+    def _share_switched(self, on: bool) -> None:
+        """Отправку включили или выключили: пока выключена, спрашивать не о чем."""
+        if on:
+            self._ask_waiting()
+        else:
+            self._share_queue = []
+            self.share.close()
+
+    @Slot()
+    def _ask_waiting(self) -> None:
+        for item in self.telegram.queue.waiting():
+            date = datetime.fromtimestamp(item["added"]).strftime("%d.%m, %H:%M")
+            self._ask_share(item["id"], msg("share.text", title=item["title"], length=msg("share.date", date=date)))
+
+    def send_draft(self) -> None:
+        """Промежуточный конспект: записанное до этой минуты бот пришлёт файлом в личку, урок пишется дальше."""
+        recorder = self._lecture
+        if recorder is not None and self.telegram.can_draft(recorder.recording_id) \
+                and self.telegram.queue.draft(recorder.recording_id):
+            self._on_status(msg("draft.sending"), "busy")
+
+    @Slot(str)
+    def _on_draft_done(self, error: str) -> None:
+        self._on_status(msg("draft.failed", error=error) if error else msg("draft.sent"), "error" if error else "ok")
+        QTimer.singleShot(8000, self.pipeline.refresh_status)
 
     def _follow_drain(self) -> None:
         """Раз в секунду: показать, сколько осталось распознать, и не ждать вечно."""
@@ -1392,6 +1491,8 @@ class Controller(QObject):
             except Exception:
                 log.exception("Не удалось восстановить конспект %s", folder)
         self.telegram.queue.wake()  # прерванные записи теперь закрыты — их можно отправлять
+        if self.telegram.sending:
+            self.share_waiting.emit()
         if names:
             self.lectures_recovered.emit(", ".join(names[:3]) + ("…" if len(names) > 3 else ""))
 
@@ -1441,7 +1542,8 @@ class Controller(QObject):
             elif not recorder.sharing:
                 info += msg("toolbar.lecture_no_share")
         cfg = self.store.get()
-        self.overlay.set_lecture(recorder is not None, text, info, self._answers_on(cfg))
+        self.overlay.set_lecture(recorder is not None, text, info, self._answers_on(cfg),
+                                 recorder is not None and bool(self.telegram.can_draft(recorder.recording_id)))
         if recorder is not None:
             self.overlay.set_subject(recorder.subject_name, recorder.confirmed)
 

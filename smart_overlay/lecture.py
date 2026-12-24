@@ -454,7 +454,14 @@ def save_jpeg(image: Image.Image, path: Path) -> None:
     image.save(buf, format="JPEG", quality=SLIDE_QUALITY)
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(buf.getvalue())
-    os.replace(tmp, path)  # снимок «дополнившегося» слайда заменяется целиком, без полузаписанного файла
+    for attempt in range(6):  # снимок «дополнившегося» слайда заменяется целиком, без полузаписанного файла
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # прежний файл сейчас читают (промежуточный конспект, антивирус)
+            if attempt == 5:
+                raise
+            time.sleep(0.05)
 
 
 # ---------- запись урока ----------

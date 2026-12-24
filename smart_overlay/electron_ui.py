@@ -346,6 +346,7 @@ class ElectronStatus(QObject):
     answers_clicked = Signal()
     subject_clicked = Signal()
     reopen_clicked = Signal()
+    draft_clicked = Signal()  # промежуточный конспект — в бот
     collapse_clicked = Signal()
     ask_picked = Signal(str)  # предложение из списка «На что ответить?»: номер в списке, "" — решить самой программе
     ask_closed = Signal()  # список закрыли, ничего не выбрав
@@ -356,7 +357,8 @@ class ElectronStatus(QObject):
                "ask": "ask_clicked", "chat": "chat_clicked", "glass": "glass_clicked", "history": "history_clicked",
                "provider": "provider_clicked", "preset": "preset_clicked",
                "lecture": "lecture_clicked", "answers": "answers_clicked",
-               "subject": "subject_clicked", "reopen": "reopen_clicked", "collapse": "collapse_clicked"}
+               "subject": "subject_clicked", "reopen": "reopen_clicked", "collapse": "collapse_clicked",
+               "draft": "draft_clicked"}
 
     def __init__(self, host: ElectronHost, cfg: dict, strings: dict):
         super().__init__()
@@ -365,7 +367,7 @@ class ElectronStatus(QObject):
         self._state = {"text": "", "kind": "busy", "provider": "", "preset": "", "listening": True, "context": True,
                        "glass_enabled": False, "glass_active": False, "glass_busy": False, "move_mode": False,
                        "hint": "", "lecture": False, "lecture_text": "", "lecture_info": "", "subject": "", "subject_confirmed": False,
-                       "lecture_answers": False, "answers": True, "closed_answers": 0, "menus": {}, "strings": strings}
+                       "lecture_answers": False, "can_draft": False, "answers": True, "closed_answers": 0, "menus": {}, "strings": strings}
         self._geometry = QRect(0, 0, 0, 0)
         self._flush = QTimer(self, singleShot=True, interval=0)
         self._flush.timeout.connect(self._send)
@@ -420,9 +422,10 @@ class ElectronStatus(QObject):
         """Списки под тегами: {"preset": [{"value", "label", "checked"}], "provider": [...]}."""
         self._update(menus=menus)
 
-    def set_lecture(self, active: bool, text: str, info: str, answers: bool = False) -> None:
+    def set_lecture(self, active: bool, text: str, info: str, answers: bool = False, can_draft: bool = False) -> None:
         """Запись конспекта: индикатор красный, а если при этом работают автоответы — фиолетовый."""
-        self._update(lecture=active, lecture_text=text, lecture_info=info, lecture_answers=active and answers)
+        self._update(lecture=active, lecture_text=text, lecture_info=info, lecture_answers=active and answers,
+                     can_draft=can_draft)
 
     def set_subject(self, name: str, confirmed: bool) -> None:
         """Предмет идущей записи — строка под панелью; не подтверждён — она просит выбрать."""
@@ -538,7 +541,7 @@ class ElectronSubject(QObject):
 
 
 class ElectronCard(QObject):
-    """Карточка с кнопками: name="offer" и "update" — по центру экрана, "notice" и "mismatch" — сверху. Фокус не забирает."""
+    """Карточка с кнопками: name="offer", "share" и "update" — по центру экрана, "notice" и "mismatch" — сверху. Фокус не забирает."""
 
     clicked = Signal(str)  # value нажатой кнопки
     dismissed = Signal()  # закрыли крестиком

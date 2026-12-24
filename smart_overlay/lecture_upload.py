@@ -6,6 +6,10 @@
 
 В группу уходят только слайды share_*: происхождение каждого файла перечитывается из журнала прямо перед отправкой, а из
 самого журнала уходят только события и поля, перечисленные в договоре.
+
+Законченная запись не уходит, пока человек не ответил, делиться ли ею (share = "ask"): её могли начать случайно.
+Промежуточный конспект (draft) — те же слайды и журнал, но посреди урока и только по просьбе: файл из них бот присылает
+автору в личку.
 """
 
 import hashlib
@@ -38,8 +42,10 @@ NO_JOURNAL_DAYS = 2  # журнал так и не закрылся — даль
 
 # Состояния записи в очереди:
 #   recording — урок идёт или журнал ещё не закрыт;  queued — ждёт отправки;  sending — отправляется;
-#   watching — принята, ждём публикации;  published | failed | error — закончено
-OPEN_STATES = ("recording", "queued", "sending", "watching")
+#   watching — принята, ждём публикации;  declining — решили не делиться, стираем с сервера, что успело уйти;
+#   published | failed | error | declined — закончено
+OPEN_STATES = ("recording", "queued", "sending", "watching", "declining")
+ASK_S = 3600  # запись ждёт ответа человека: сервер о ней спрашивать незачем
 
 # Что из журнала уходит на сервер. Остальное (снимки отметок, чужие события) остаётся на ПК.
 EVENT_FIELDS = {
@@ -95,10 +101,15 @@ class UploadQueue:
 
     def __init__(self, client: Callable[[], BotClient | None], enabled: Callable[[], bool], target: Callable[[], str],
                  on_problem: Callable[[str], None] = lambda code: None, on_tick: Callable[[], None] = lambda: None,
-                 path: Path = QUEUE_PATH, clock: Callable[[], float] = time.time):
+                 path: Path = QUEUE_PATH, clock: Callable[[], float] = time.time,
+                 on_draft: Callable[[str], None] = lambda code: None,
+                 on_decided: Callable[[str], None] = lambda recording_id: None):
         self._client, self._enabled, self._on_problem, self._on_tick = client, enabled, on_problem, on_tick
         self._target = target  # группа, к которой подключён ПК: запись, сделанная для одной, в другую не уйдёт
         self._path, self._clock = path, clock
+        self._on_draft = on_draft  # промежуточный конспект, о котором просили в программе: ушёл ("") или код ошибки
+        self._drafts: set[str] = set()
+        self._on_decided = on_decided  # спрашивать об этой записи больше не надо: ответили в настройках или убрали
         self._lock = threading.RLock()
         self._live: dict[str, lecture.LectureRecorder] = {}
         self._wake = threading.Event()
@@ -133,14 +144,15 @@ class UploadQueue:
         if self._thread is not None:
             self._thread.join(timeout=1)
 
-    def begin(self, recorder: lecture.LectureRecorder) -> None:
-        """Урок начался, отправка включена: с этого момента запись в очереди."""
+    def begin(self, recorder: lecture.LectureRecorder, ask: bool = False) -> None:
+        """Урок начался, отправка включена: с этого момента запись в очереди. ask — после конца не отправлять, пока
+        человек не решит (share)."""
         with self._lock:
             self._live[recorder.recording_id] = recorder
             self._items.append({
                 "id": recorder.recording_id, "folder": str(recorder.folder), "title": recorder.title, "state": "recording",
                 "target": self._target(), "added": self._clock(), "since": self._clock(), "next": 0, "attempts": 0, "error": "", "created": False, "sent": {}, "skipped": [],
-                "post_url": "", "server_state": ""})
+                "share": "ask" if ask else "yes", "post_url": "", "server_state": ""})
             self._save()
         self._wake.set()
 
@@ -148,10 +160,61 @@ class UploadQueue:
         """Журнал закрыт. Если этого вызова не было (сбой), закрытый журнал найдётся на диске."""
         with self._lock:
             self._live.pop(recording_id, None)
+            self._drafts.discard(recording_id)
             for item in self._items:
                 if item["id"] == recording_id:
                     item["next"] = 0
         self._wake.set()
+
+    def hold(self, recording_id: str, ask: bool = True) -> bool:
+        """Спрашивать ли перед отправкой. False — такой записи в очереди нет или её уже отменили."""
+        with self._lock:
+            item = self._find(recording_id)
+            if item is None or item["state"] != "recording":
+                return False
+            self._set(item, share="ask" if ask else "yes")
+            return True
+
+    def share(self, recording_id: str, yes: bool) -> None:
+        """Ответ человека. «Нет» стирает с сервера и то, что ушло туда по ходу урока; запись на диске остаётся."""
+        with self._lock:
+            item = self._find(recording_id)
+            if item is None or item["state"] != "recording" or item.get("share") != "ask":
+                return
+            if yes:
+                self._set(item, share="yes", since=self._clock(), next=0)
+            else:
+                self._live.pop(recording_id, None)
+                self._drafts.discard(recording_id)
+                self._set(item, state="declining", error="", attempts=0, next=0)
+        self._on_decided(recording_id)
+        self._wake.set()
+
+    def waiting(self) -> list[dict]:
+        """Законченные записи, о которых человек ещё не решил, старые первыми."""
+        with self._lock:
+            return [{"id": i["id"], "title": i["title"], "added": i["added"]} for i in self._items
+                    if self._asks(i) and i["id"] not in self._live]
+
+    def draft(self, recording_id: str) -> bool:
+        """Передать то, что уже записано, не останавливая урок. False — этой записи в очереди нет."""
+        with self._lock:
+            if recording_id not in self._live or self._find(recording_id) is None:
+                return False
+            self._drafts.add(recording_id)
+        self._wake.set()
+        return True
+
+    def is_live(self, recording_id: str) -> bool:
+        with self._lock:
+            return recording_id in self._live
+
+    def _find(self, recording_id: str) -> dict | None:
+        return next((i for i in self._items if i["id"] == recording_id), None)
+
+    @staticmethod
+    def _asks(item: dict) -> bool:
+        return item["state"] == "recording" and item.get("share") == "ask"
 
     def wake(self) -> None:
         self._wake.set()
@@ -160,8 +223,12 @@ class UploadQueue:
         """Попробовать сейчас: одну запись (в том числе закончившуюся ошибкой) или все ждущие."""
         with self._lock:
             for item in self._items:
+                if recording_id and item["id"] == recording_id and item["state"] == "declined":  # передумали
+                    item.update(state="queued", share="yes", attempts=0, created=False, sent={}, skipped=[],
+                                since=self._clock())
                 if recording_id and item["id"] == recording_id and item["state"] in ("error", "failed"):
-                    item.update(state="watching" if item["state"] == "failed" else "queued", attempts=0, error="",
+                    item.update(state="watching" if item["state"] == "failed" else
+                                "recording" if item.get("share") == "ask" else "queued", attempts=0, error="",
                                 since=self._clock())
                 if item["state"] in OPEN_STATES and recording_id in ("", item["id"]):
                     item["next"] = 0
@@ -170,11 +237,13 @@ class UploadQueue:
 
     def cancel(self) -> None:
         """Отправку выключили: неотправленное само уже не уйдёт — только по кнопке «Повторить». Иначе лекция, ради
-        которой отправку выключили, ушла бы в группу, когда её включат снова."""
+        которой отправку выключили, ушла бы в группу, когда её включат снова. Записи, о которых ещё спросим, остаются:
+        без ответа они и так не уйдут, а «не делиться» должно стереть переданное."""
         with self._lock:
-            self._live.clear()
+            asks = {i["id"] for i in self._items if self._asks(i)}
+            self._live = {k: v for k, v in self._live.items() if k in asks}
             for item in self._items:
-                if item["state"] in ("recording", "queued", "sending"):
+                if item["id"] not in asks and item["state"] in ("recording", "queued", "sending"):
                     item.update(state="error", error="turned_off")
             self._save()
 
@@ -184,11 +253,13 @@ class UploadQueue:
             self._live.pop(recording_id, None)
             self._items = [i for i in self._items if i["id"] != recording_id]
             self._save()
+        self._on_decided(recording_id)
 
     def snapshot(self) -> list[dict]:
         """Очередь для страницы настроек, новые сверху. Путей к файлам здесь нет."""
         with self._lock:
             return [{k: i[k] for k in ("id", "title", "state", "added", "error", "post_url", "server_state")}
+                    | ({"state": "ask"} if self._asks(i) and i["id"] not in self._live else {})
                     | {"slides": len(i["sent"]), "subject": i.get("subject", ""), "next": i["next"]}
                     for i in reversed(self._items)]
 
@@ -258,12 +329,19 @@ class UploadQueue:
 
     def _advance(self, client: BotClient, item: dict) -> None:
         try:
-            if item["target"] != self._target():
+            if item["state"] == "declining":
+                self._withdraw(client, item)
+            elif item["target"] != self._target():
                 self._set(item, state="error", error="other_group")
             elif item["state"] == "watching":
                 self._watch(client, item)
             elif item["id"] in self._live:
                 return  # о ней заботится _beat
+            elif self._asks(item):
+                if (Path(item["folder"]) / lecture.JOURNAL).is_file():
+                    item["next"] = self._clock() + ASK_S
+                else:
+                    self._set(item, state="error", error="no_folder")
             elif self._closed(item):
                 self._upload(client, item)
         except Paused:
@@ -279,7 +357,7 @@ class UploadQueue:
         log.warning("Отправка лекции: %s", e.code)
         if item["state"] not in OPEN_STATES:  # тем временем отменили
             return
-        state = "watching" if item["state"] == "watching" else "queued"
+        state = item["state"] if item["state"] in ("watching", "declining") else "queued"
         attempts = item["attempts"] + 1
         pause = RETRY_S[min(attempts, len(RETRY_S)) - 1]
         if e.code in ("unauthorized", "upgrade_required"):
@@ -289,7 +367,8 @@ class UploadQueue:
             raise Paused
         if e.status in (429, 507):
             pause = max(LONG_RETRY_S, e.retry_after)
-        elif e.status in (400, 404, 409, 413, 415) and e.code != "no_journal":
+        elif e.status in (400, 404, 409, 413, 415) and e.code != "no_journal" \
+                and (state != "declining" or e.code == "recording_closed"):
             self._set(item, state="error", error=e.code, attempts=attempts)  # повтор ничего не изменит
             return
         self._set(item, state=state, error=e.code, attempts=attempts, next=self._clock() + pause)
@@ -302,24 +381,61 @@ class UploadQueue:
         for recording_id, recorder in list(self._live.items()):
             with self._lock:
                 item = next((i for i in self._items if i["id"] == recording_id), None)
-            if item is None or item["next"] > self._clock() or item["target"] != self._target():
+            if item is None or item["target"] != self._target() \
+                    or item["next"] > self._clock() and recording_id not in self._drafts:
                 continue
             item["next"] = self._clock() + BEAT_S
             subject = recorder.subject_name
             try:
                 if not item["created"]:
                     self._create(client, item, lecture.read_events(recorder.folder))
-                client.heartbeat(recording_id, recorder.elapsed, recorder.subject_id if recorder.confirmed else None)
+                wanted = client.heartbeat(recording_id, recorder.elapsed,
+                                          recorder.subject_id if recorder.confirmed else None)
                 self._set(item, error="", subject=subject)
+                if wanted or recording_id in self._drafts:
+                    self._send_draft(client, item, Path(recorder.folder))
             except BotError as e:
                 if e.status == 404:
                     item["created"] = False
                 self._set(item, error=e.code, subject=subject)
+                self._draft_done(recording_id, e.code)
                 if e.code in ("unauthorized", "upgrade_required"):
                     self._on_problem(e.code)
                     raise Paused from None
             except OSError:
                 log.exception("Отправка лекции: журнал не читается")
+                self._draft_done(recording_id, "local")
+
+    def _send_draft(self, client: BotClient, item: dict, folder: Path) -> None:
+        """Слайды и журнал на эту минуту; бот соберёт из них файл и пришлёт автору. Запись остаётся открытой: после
+        «Стоп» журнал уйдёт заново целиком, а дополненные слайды заменятся."""
+        events = lecture.read_events(folder)
+        files = lecture.shareable_files(folder)
+        for name in files:
+            self._check()
+            if item["id"] not in self._live:  # пока отправляли, урок закончили и решили не делиться
+                return
+            self._send_file(client, item, folder, name)
+        self._set(item, skipped=[])  # неудачный слайд до конца урока ещё может замениться
+        client.put_journal(item["id"], clean_journal(events, [n for n in files if n in item["sent"]]))
+        client.draft(item["id"])
+        log.info("Промежуточный конспект передан: %d слайдов", len(item["sent"]))
+        self._draft_done(item["id"], "")
+
+    def _draft_done(self, recording_id: str, code: str) -> None:
+        if recording_id in self._drafts:  # о просьбе из бота ответит сам бот
+            self._drafts.discard(recording_id)
+            self._on_draft(code)
+
+    def _withdraw(self, client: BotClient, item: dict) -> None:
+        try:
+            client.withdraw(item["id"])
+        except BotError as e:
+            if e.code != "not_found":  # просто 404 отвечает и прокси, пока сервер перезапускается
+                raise
+        with self._lock:
+            if item["state"] == "declining":
+                self._set(item, state="declined", error="", created=False, sent={}, skipped=[])
 
     def _create(self, client: BotClient, item: dict, events: list[dict]) -> str:
         start = next((e for e in events if e["type"] == "start"), None)
@@ -378,12 +494,14 @@ class UploadQueue:
         raise BotError("incomplete")
 
     def _send_file(self, client: BotClient, item: dict, folder: Path, name: str) -> None:
-        if name in item["skipped"] or name in item["sent"]:
+        if name in item["skipped"]:
             return
         if not lecture.can_share(folder, name):  # происхождение — ещё раз, по журналу на диске
             log.warning("Слайд %s не отправлен: это не снимок демонстрации", name)
             return
         data = fit_jpeg((folder / name).read_bytes())
+        if data is not None and item["sent"].get(name) == hashlib.sha256(data).hexdigest():
+            return  # слайд уже там и с тех пор не дополнился
         try:
             if data is None:
                 raise BotError("not_jpeg", 415)

@@ -17,7 +17,7 @@
   `tz_offset_min`, `meeting_name` (как в Teams, иначе ""), `trigger` (`manual|auto|schedule`), `language`,
   `asr_model`, `asr_device`, `app_version`
 - `subject`: `t, preset_id, subject_id` (id предмета на сервере или null), `name`,
-  `source` (`picked|schedule|remembered|default|unconfirmed`). Действует последнее событие.
+  `source` (`picked|schedule|remembered|named|default|unconfirmed`; `named` — предмет назван в самой встрече). Действует последнее событие.
 - `phrase`: `t, end, text`, необязательные `key, speaker, lp` (avg_logprob), `nsp` (no_speech_prob)
 - `slide`: `t, file, origin`; `slide_update`: `t, file, origin`; `mark`: `t`, необязательные `file, origin`
 - `meeting`: `t, name` — название встречи сменилось
@@ -46,10 +46,12 @@
 | `GET /notes?known=<revision>` | → `{revision, same: true}`, если нового нет, иначе `{revision, notes: [{id, version, subject_id, started, about, recordings}]}` |
 | `GET /notes/{id}` | → `{id, version, subject_id, started, text}`; 404 — удалён или переделывается |
 | `POST /recordings` | `{start: <событие start>, subject: <последнее событие subject>}` → `{recording_id, status}`; повтор с тем же `recording_id` безопасен |
-| `POST /recordings/{id}/heartbeat` | `{t, subject_id}` раз в минуту → 204 |
+| `POST /recordings/{id}/heartbeat` | `{t, subject_id}` раз в минуту → 204 или `{draft: true}`: автор попросил в боте промежуточный конспект |
 | `PUT /recordings/{id}/journal` | `events.jsonl` (`application/x-ndjson`, до 5 МБ) → 204; повтор заменяет |
 | `PUT /recordings/{id}/files/{name}` | JPEG до 2 МБ, имя `slides/NNN.jpg`, заголовок `X-Content-SHA256` → 204 |
 | `POST /recordings/{id}/complete` | `{files: [имена]}` → `{status, missing: [имена]}`; `missing` не пуст → `uploading` (дослать и повторить `complete`), предмет не подтверждён → `needs_subject`, иначе `processing` |
+| `POST /recordings/{id}/draft` | собрать файл из уже переданного и прислать автору в личку → 204; запись остаётся `uploading` |
+| `DELETE /recordings/{id}` | решили не делиться: стереть недосланную запись → 204; 409 — уже принята |
 | `GET /recordings/{id}` | → `{status, post_url}`; `status`: `uploading|processing|needs_subject|published|failed` |
 
 Код подключения одноразовый, живёт 10 минут, число попыток ограничено. Его выдаёт бот в личке тому, кто состоит в
@@ -66,6 +68,14 @@
 Программа спрашивает раз в 2 минуты, а при начале записи и смене предмета — сразу, хранит копию вне настроек, удаляет
 исчезнувшие и стирает все, когда ПК отвязали.
 
+## Промежуточный конспект и «делиться или нет»
+
+- По кнопке в программе или команде `/draft` в боте программа посреди урока отправляет слайды и журнал (те же `PUT`), затем
+  `POST …/draft`. После «Стоп» журнал уходит заново целиком, а дополненные слайды заменяются. В группу и в ИИ промежуточный
+  конспект не попадает.
+- После «Стоп» программа спрашивает, делиться ли конспектом, и до ответа `complete` не отправляет. «Нет» — `DELETE`; запись
+  на ПК остаётся. Записи по расписанию отправляются без вопроса: у ПК может никого не быть.
+
 ## Изменения
 
 - v1 — первая версия.
@@ -81,3 +91,4 @@
 - v1, дополнение 0.3.0, 18.12.2026 (совместимое): `GET /notes` и `GET /notes/{id}`. Старый сервер отвечает 404, программа
   переспрашивает раз в час. Предмет группы и пресет с тем же названием связываются без вопроса; спрашиваем, только если
   названия похожи, но не совпадают, или подходят несколько.
+- v1, дополнение 0.4.2, 24.12.2026 (совместимое): `POST …/draft`, `DELETE /recordings/{id}`, ответ `{draft: true}` на сигнал.

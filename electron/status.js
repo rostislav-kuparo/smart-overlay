@@ -36,6 +36,9 @@ function render() {
   const lecture = $("lecture");
   lecture.classList.toggle("rec", Boolean(s.lecture));
   lecture.title = s.lecture ? `${t.lecture_stop || ""} (${s.lecture_info || ""})` : t.lecture_start || "";
+  $("draft").hidden = !(s.lecture && s.can_draft);
+  document.documentElement.style.setProperty("--extra", $("draft").hidden ? 0 : 1); // место под эту кнопку
+  $("draft").title = t.draft || "";
   // Выбранный предмет виден в теге выше; строка — только пока его не подтвердили (и есть из чего выбрать)
   const canPick = Boolean(s.lecture && !s.subject_confirmed && (s.menus?.preset || []).length > 1);
   $("subject").hidden = !canPick || Boolean(s.click_through && !s.move_mode);

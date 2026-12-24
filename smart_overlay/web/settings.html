@@ -1536,6 +1536,7 @@ function tgSubjects() {
 function tgQueue() {
   const rows = tg.queue.map((item) => {
     const open = ["recording", "queued", "sending", "watching"].includes(item.state);
+    const asks = item.state === "ask";
     const when = new Date(item.added * 1000).toLocaleString(meta.language, { dateStyle: "medium", timeStyle: "short" });
     return el("div", { class: "tg-row" },
       el("b", {}, item.title),
@@ -1545,9 +1546,14 @@ function tgQueue() {
           [item.text, item.error].filter(Boolean).join(": ")),
         el("span", { class: "spacer" }),
         item.post_url ? el("a", { href: item.post_url, target: "_blank", rel: "noreferrer" }, M.tg_open) : null,
+        asks ? el("button", { type: "button", class: "primary",
+          onclick: () => tgAction("share", { id: item.id, value: true }) }, M.tg_share_yes) : null,
+        asks ? el("button", { type: "button", onclick: () => tgAction("share", { id: item.id, value: false }) }, M.tg_share_no) : null,
+        item.state === "declined" ? el("button", { type: "button", class: "link",
+          onclick: () => tgAction("retry", { id: item.id }) }, M.tg_share_yes) : null,
         (item.error && item.error_code !== "other_group") || item.state === "failed" || item.state === "queued"
           ? el("button", { type: "button", class: "link", onclick: () => tgAction("retry", { id: item.id }) }, M.tg_retry) : null,
-        item.state !== "published" ? el("button", { type: "button", class: "link danger",
+        !["published", "ask", "declining"].includes(item.state) ? el("button", { type: "button", class: "link danger",
           onclick: () => (!open || confirm(M.tg_remove_confirm)) && tgAction("remove", { id: item.id }) }, M.tg_remove) : null));
   });
   return tgTile("list-checks", M.tg_queue, el("div", { class: "tg-list" }, ...rows));
