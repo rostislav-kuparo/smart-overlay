@@ -131,7 +131,8 @@ def qapp():
 
 
 OVERLAY_CFG = {"x": 10, "y": 20, "position": "custom", "margin": 24, "click_through": False,
-               "collapsed": False, "font_size": 11, "opacity": 0.9, "exclude_from_capture": True, "translucent": True}
+               "collapsed": False, "font_size": 11, "opacity": 0.9, "exclude_from_capture": True, "translucent": True, "bar_width": 500,
+               "drawer_height": 0}
 
 
 def test_status_sends_state_once_per_loop_and_routes_buttons(qapp, monkeypatch):
@@ -148,8 +149,10 @@ def test_status_sends_state_once_per_loop_and_routes_buttons(qapp, monkeypatch):
     state = states[0]["state"]
     assert (state["text"], state["kind"], state["provider"], state["preset"]) == ("Слушаю", "ok", "Claude", "Укр Мова")
     assert state["place"] == {"position": "custom", "x": 20, "y": 40, "margin": 24}
+    assert state["size"] == {"width": 500, "height": 0}
 
     clicks = []
+    status.resized.connect(lambda w, h: clicks.append(("resized", w, h)))
     status.glass_clicked.connect(lambda: clicks.append("glass"))
     status.settings_clicked.connect(lambda: clicks.append("settings"))
     status.moved.connect(lambda x, y: clicks.append(("moved", x, y)))
@@ -158,7 +161,8 @@ def test_status_sends_state_once_per_loop_and_routes_buttons(qapp, monkeypatch):
     host.event.emit({"type": "status_action", "action": "rm -rf"})  # неизвестное — ничего
     host.event.emit({"type": "status_moved", "x": 100, "y": 60})
     host.event.emit({"type": "status_bounds", "x": 100, "y": 60, "width": 400, "height": 80})
-    assert clicks == ["glass", "settings", ("moved", 50, 30)]
+    host.event.emit({"type": "status_resized", "width": 620, "height": 300})
+    assert clicks == ["glass", "settings", ("moved", 50, 30), ("resized", 620, 300)]
     assert status.frameGeometry().left() == 50 and status.frameGeometry().top() == 30
 
 

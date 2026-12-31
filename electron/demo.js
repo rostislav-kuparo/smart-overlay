@@ -26,6 +26,11 @@ function run(handle) {
     "Как найти площадь круга, если известен диаметр?"];
   phrases.forEach((text, i) => setTimeout(() => handle({ type: "transcript", text, time: `12:0${i}` }), 300 * i));
 
+  const spoken = "А теперь подумайте, чему равна площадь кольца".split(" ");
+  spoken.forEach((_, i) => setTimeout(() => handle({
+    type: "live", id: 1, sure: "", maybe: spoken.slice(0, i + 1).join(" "),
+  }), 1200 + 250 * i));
+
   const answer = [
     "**Коротко:** площадь круга считается по формуле $S = \\pi r^2$, где $r$ — радиус.\n\n",
     "Если известен диаметр $d$, то $r = d/2$ и\n\n$$S = \\frac{\\pi d^2}{4}$$\n\n",

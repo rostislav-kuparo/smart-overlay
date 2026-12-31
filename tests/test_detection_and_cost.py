@@ -282,7 +282,8 @@ def test_auto_model_is_chosen_by_the_check(pipeline):
     pipeline._on_candidate(pipeline._remember("Що таке реквізит"), time.monotonic(), None)
     claude.check_level = "hard"
     pipeline._on_candidate(pipeline._remember("Чому скасували Січ"), time.monotonic(), None)
-    assert claude.levels == ["easy", "hard"] and len(claude.requests) == 2  # раннего ответа «наугад» нет
+    # Первый угадан по виду вопроса и не переспрашивается; второй оказался сложнее — отвечает модель посильнее
+    assert claude.levels == ["easy", "medium", "hard"] and len(claude.requests) == 3
     assert shown == ["claude-haiku-5-5", "claude-opus-5-5"]  # в окне — модель, которая отвечала
 
 

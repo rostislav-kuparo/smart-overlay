@@ -121,8 +121,10 @@ class Controller(QObject):
         self.overlay.context_clicked.connect(self.toggle_context)
         self.overlay.settings_clicked.connect(lambda: self.server.open_window())
         self.overlay.moved.connect(self._on_overlay_moved)
+        self.overlay.resized.connect(self._on_overlay_resized)
         self.events.status.connect(self._on_status)
         self.events.transcript.connect(self.overlay.set_transcript)
+        self.events.live.connect(self.overlay.set_live)
         self.events.question.connect(self._open_answer)
         self.events.answer_chunk.connect(lambda answer_id, chunk: self._with_answer(answer_id, "append", chunk))
         self.events.answer_done.connect(lambda answer_id, usage: self._with_answer(answer_id, "finish", usage))
@@ -422,6 +424,9 @@ class Controller(QObject):
 
         self._apply(*self.store.update(place))
 
+    def _on_overlay_resized(self, width: int, height: int) -> None:
+        self._apply(*self.store.update(lambda cfg: cfg["overlay"].update(bar_width=width, drawer_height=height)))
+
     # ---------- окна ответов ----------
 
     @Slot(int, str, str, str)
@@ -631,6 +636,7 @@ class Controller(QObject):
             "subject_name": msg("toolbar.subject_name"), "subject_none": msg("subject.none"),
             "answers_on": msg("toolbar.answers_on"), "answers_off": msg("toolbar.answers_off"),
             "reopen": msg("toolbar.reopen", n="{n}"), "collapse": msg("toolbar.collapse"), "expand": msg("toolbar.expand"),
+            "drag": msg("toolbar.drag"),
         }
 
     def _update_toolbar_menus(self, cfg: dict) -> None:

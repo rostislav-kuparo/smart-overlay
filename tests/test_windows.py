@@ -224,6 +224,8 @@ def test_loading_walks_down_the_plan(runner, monkeypatch, tmp_path):  # noqa: F8
     monkeypatch.setattr(pipeline.models, "ensure_in_background", lambda *args: True)
     monkeypatch.setattr(pipeline.models, "ensure", lambda model: model)
     monkeypatch.setattr(pipeline, "Transcriber", make)
+    runner._cfg["whisper"]["model"] = "large-v3-turbo"
+    runner._cfg["language"]["speech"] = "pl"
     runner._setup = SetupFile(tmp_path / "setup.json")
     assert runner._load_transcriber() == "готово"
     assert tried == [("large-v3-turbo", "cuda", "float16", 5), ("large-v3-turbo", "cuda", "int8_float16", 5),

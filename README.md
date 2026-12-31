@@ -14,8 +14,8 @@ Ukrainian and Russian.*
 </p>
 
 ```
-звук ПК (WASAPI loopback) → Silero VAD (фразы по паузам) → faster-whisper large-v3-turbo на GPU
-                          (или TinyASR на процессоре: 39 МБ, видеокарта не нужна)
+звук ПК (WASAPI loopback) → Silero VAD (фразы по паузам) → TinyASR на процессоре, слова на лету
+                          (или faster-whisper large-v3-turbo на GPU)
   → «похоже на вопрос?» (быстрый фильтр) → «точно вопрос?» (Gemini Flash-Lite или Claude Haiku)
   ↘ одновременно: скриншот → Gemini или Claude (вопрос + контекст + предмет с файлами + скриншот)
   → ответ потоком в окно поверх экрана
@@ -284,6 +284,7 @@ smart_overlay/
   pipeline.py         потоки: звук → фразы → текст → вопрос → модель ИИ (ранний ответ параллельно с проверкой)
   audio.py            захват WASAPI loopback, Silero VAD, нарезка на фразы
   transcriber.py      faster-whisper на GPU, подключение cuBLAS из pip-пакета
+  live.py             слова на лету: строка в панели и ранняя проверка вопроса
   tinyasr.py          TinyASR на процессоре (docs/tinyasr.md); движок — assets/tinyasr.dll, исходники — native/
   detector.py         быстрый фильтр «похоже на вопрос»
   llm.py              общее для моделей: инструкции (предмет, файлы, язык ответа), выбор Gemini или Claude, ключи, сложность вопроса

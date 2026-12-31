@@ -30,6 +30,7 @@ from .config import active_preset, visible_presets
 from .detector import looks_like_question, mentions_name, name_stems
 from .history import HistoryStore
 from .i18n import msg
+from .live import Ended, LiveSpeech
 from .llm import (
     PROVIDER_NAMES, QUESTION_MARK, Aside, Question, Repeat, Request, Unfinished, guess_level, make_client, other_provider, provider,
     resolve_api_key, user_names,
@@ -65,6 +66,14 @@ PICK_LIMIT = 10  # сколько последних предложений по
 SUBJECT_VOTES = 3  # столько вопросов подряд не по выбранному предмету — предлагаем сменить его
 GIVEN_ANSWERS_S = 900  # недавние ответы программы, которые видит следующий ответ
 REMEMBERED_ANSWERS = 50  # столько последних вопросов можно переспросить у другой модели
+
+LEVELS = {"easy": 1, "medium": 2, "hard": 3}  # сложность вопроса — для «авто» у Claude
+# Слова на лету (live.py)
+LIVE_CHECKS = 3  # столько раз за фразу проверяем вопрос заранее: каждый — запрос к модели
+LIVE_MIN_WORDS = 3  # «Що таке?» посреди слова — ещё не вопрос
+LIVE_SAME = 0.9  # окончательный текст похож на услышанный заранее — годится и проверка, сделанная по нему
+CONTINUATION_WORDS = 5  # столько слов хватает, чтобы понять, что говорящий сам отвечает на свой вопрос
+CONTINUATION_WORDS_S = 4  # …и столько их ждём
 
 # Номера ответов общие для всех конвейеров: после перезапуска (смена настроек) хвост старого ответа
 # не перепутается с новым.
@@ -111,6 +120,7 @@ class EarlyAnswer:
     _END = object()
 
     def __init__(self, client, request: str, screenshot: Future):
+        self.client = client
         self.provider = getattr(client, "provider", "")
         self._queue: queue.Queue = queue.Queue()
         self._cancelled = threading.Event()
@@ -141,11 +151,47 @@ class EarlyAnswer:
         self._cancelled.set()
 
 
+class Check:
+    """Проверка «это вопрос?», которая уже идёт, и ответ, который готовится вместе с ней."""
+
+    def __init__(self, text: str, transcript: str, recent: list[str], seen: int, checker, shot: Future,
+                 early: EarlyAnswer | None):
+        self.text, self.transcript, self.recent, self.seen = text, transcript, recent, seen
+        self.checker, self.shot, self.early = checker, shot, early
+        self.ms = 0
+        self._result: Future = Future()
+        threading.Thread(target=self._run, name="check", daemon=True).start()
+
+    def _run(self) -> None:
+        started = time.monotonic()
+        try:
+            question = self.checker.check_question(self.transcript)
+        except BaseException as e:  # noqa: BLE001 — ошибку покажет тот, кто ждёт
+            self._result.set_exception(e)
+        else:
+            self.ms = _ms_since(started)
+            self._result.set_result(question)
+
+    def result(self):
+        return self._result.result()
+
+    def close(self) -> None:
+        if self.early is not None:
+            self.early.close()
+
+
+def _likeness(one: str, two: str) -> float:
+    words = [" ".join(re.findall(r"\w+", text.lower())) for text in (one, two)]
+    return SequenceMatcher(None, *words).ratio()
+
+
 class Events(QObject):
     """Сигналы из рабочих потоков в GUI-поток (Qt сам ставит их в очередь главного потока)."""
 
     status = Signal(str, str)  # текст, вид: ok | busy | idle | error
     transcript = Signal(str)
+    # Номер фразы и что в ней слышно к этому моменту: окончательно, начатое предложение. Обе строки пусты — убрать
+    live = Signal(int, str, str)
     # текст, начало и конец речи (time.monotonic), уверенность (avg_logprob, no_speech_prob) — для конспекта урока
     phrase = Signal(str, float, float, object)
     drained = Signal(object)  # метка из Pipeline.drain(): все фразы, сказанные до неё, уже пришли сигналом phrase
@@ -195,6 +241,10 @@ class Pipeline:
         self._last_onset = 0.0  # когда в последний раз началась речь — чтобы заметить продолжение после вопроса
         # Номер ответа → с чем его задавали: чтобы переспросить у другой модели из окна ответа
         self._asked: OrderedDict[int, dict] = OrderedDict()
+        self._live: LiveSpeech | None = None
+        self._live_text = (0, "")  # номер фразы и что в ней слышно
+        self._ahead: tuple[int, int, Check] | None = None  # фраза, сколько раз её проверяли заранее, последняя проверка
+        self._ahead_lock = threading.Lock()
         self._bank_shown: dict[int, float] = {}  # номер вопроса из банка ответов → когда его ответ показали
         self._audio_thread: threading.Thread | None = None
         self._asr_thread: threading.Thread | None = None
@@ -455,11 +505,11 @@ class Pipeline:
                 if self.role != autosetup.SPEECH:
                     self.refresh_status()
             return
+        self._transcriber = transcriber  # до запуска звука: слова на лету нужны с первой же фразы
         audio = threading.Thread(target=self._run_audio, name="audio", daemon=True)
         audio.start()
         self._audio_thread = audio  # уже запущенный: stop() из другого потока сразу его ждёт
         self._warm_up_ai()
-        self._transcriber = transcriber
         del transcriber  # иначе при смене модели на ходу в памяти остались бы обе
         try:
             self._recognize()
@@ -527,20 +577,24 @@ class Pipeline:
                 continue
             started = time.monotonic()
             names = user_names(self._cfg)
-            hotwords = ", ".join(names)
-            if self.asr_model == models.TINY and (terms := self._cfg["whisper"]["terms"].strip()):
-                hotwords = ", ".join([*names, *re.split(r"[,;\n]+", terms)])
             try:
-                results = self._transcribe([audio for audio, _ in items], hotwords)
+                results = self._transcribe([audio for audio, _ in items], self._hotwords())
                 log.info("Распознано: фраз %d, %.1f c звука за %.2f c", len(items),
                          sum(len(audio) for audio, _ in items) / 16000, time.monotonic() - started)
                 for (audio, ended_at), (text, quality) in zip(items, results):
                     if text:
                         self._heard(text, quality, len(audio) / 16000, ended_at, names)
+                    if isinstance(ended_at, Ended):
+                        self._events.live.emit(ended_at.serial, "", "")
                     self._recognizing -= 1
             finally:
                 self._recognizing = 0
             self._check_backlog()
+
+    def _hotwords(self) -> str:
+        names = user_names(self._cfg)
+        terms = self._cfg["whisper"]["terms"] if self.asr_model == models.TINY else ""
+        return ", ".join([*names, *(term for term in re.split(r"[,;\n]+", terms) if term.strip())])
 
     def _transcribe(self, phrases: list, hotwords: str) -> list[tuple[str, tuple | None]]:
         """[(текст, уверенность)] по порядку фраз. Если модель отказала посреди урока (кончилась видеопамять, сбросился
@@ -580,7 +634,7 @@ class Pipeline:
         phrase_id = self._log_phrase(text)
         self._events.transcript.emit(text)
         # ended_at — когда сегментатор дослушал паузу после фразы; сама речь кончилась на паузу раньше
-        spoken_end = ended_at - self._cfg["audio"]["min_silence_ms"] / 1000
+        spoken_end = float(ended_at) - getattr(ended_at, "quiet", self._cfg["audio"]["min_silence_ms"] / 1000)
         self._events.phrase.emit(text, spoken_end - seconds, spoken_end, quality)
         if (self._cfg["detector"]["auto_answer"] and not self.lecture_quiet and not self.answers_blocked()
                 and self._is_candidate(text, names) and not self._stop.is_set()):
@@ -614,8 +668,82 @@ class Pipeline:
             if self._cfg["detector"]["use_llm_check"]:  # без проверки моделью окно ложных ответов было бы велико
                 self._addressed_until = now + ADDRESSED_S
             return True
+        return self._sounds_like_question(text)
+
+    def _sounds_like_question(self, text: str) -> bool:
         # «Питання номер три» — не вопрос по форме, но в банке ответов на него есть готовый ответ
-        return looks_like_question(text) or now < self._addressed_until or self._bank_hit(text) is not None
+        return (looks_like_question(text) or time.monotonic() < self._addressed_until
+                or self._bank_hit(text) is not None)
+
+    # ---------- слова на лету ----------
+
+    def _begin_live(self):
+        """Начало фразы → tinyasr.LivePhrase; None — нынешняя модель так не умеет."""
+        transcriber = self._transcriber
+        return transcriber.live(self._hotwords(), low_cpu=self._threads < 4) if hasattr(transcriber, "live") else None
+
+    def _live_heard(self, serial: int, phrase, ended: bool) -> None:
+        text = phrase.text
+        self._live_text = (serial, text)
+        if self._stop.is_set() or self._paused.is_set():
+            return
+        # Точку в конце начатого предложения модель ставит всегда — пока его не договорили, она только сбивает
+        self._events.live.emit(serial, phrase.sure, f"{phrase.maybe} {phrase.tail}".strip().removesuffix("."))
+        if (not self._cfg["detector"]["auto_answer"] or self.lecture_quiet or self.answers_blocked()
+                or not (ended or text.endswith("?")) or len(text.split()) < LIVE_MIN_WORDS):
+            return
+        if not (self._sounds_like_question(text) or mentions_name(text, name_stems(user_names(self._cfg)))):
+            return
+        if ended and self._live is not None:
+            self._live.cut(serial)
+        if self._cfg["detector"]["use_llm_check"] and self._bank_hit(text) is None:
+            self._check_ahead(serial, text)
+
+    def _check_ahead(self, serial: int, text: str) -> None:
+        """Проверяет вопрос по живым словам: к концу паузы ответ «это вопрос» уже в пути."""
+        with self._ahead_lock:
+            number, count, check = self._ahead or (0, 0, None)
+            if number != serial:
+                count = 0
+            elif count >= LIVE_CHECKS or _likeness(check.text, text) >= LIVE_SAME:
+                return
+            if check is not None:
+                check.close()
+            self._ahead = None
+            try:
+                client = self._get_ai(self._choose_provider(None)[0])
+            except LimitReached:
+                return
+            if client is not None:
+                self._ahead = (serial, count + 1, self._start_check([*self._recent_lines(CHECK_MEMORY_S), text], client))
+
+    def _take_ahead(self, ended_at: float, heard: str) -> Check | None:
+        """Проверка, начатая по живым словам этой фразы, — если окончательный текст тот же."""
+        with self._ahead_lock:
+            number, _count, check = self._ahead or (0, 0, None)
+            if check is None or number > getattr(ended_at, "serial", 0):
+                return None  # речь уже о следующей фразе
+            self._ahead = None
+        if number == getattr(ended_at, "serial", 0) and _likeness(check.text, heard) >= LIVE_SAME:
+            log.info("Вопрос проверяется заранее — по словам на лету")
+            return check
+        check.close()
+        return None
+
+    def _start_check(self, lines: list[str], client) -> Check:
+        heard = lines[-1]
+        shot = self._shots.submit(self._grab_share)  # снимок делается, пока модель проверяет вопрос
+        early = None
+        mode = self._cfg["detector"]["early_answer"]
+        if mode == "always" or (mode == "gemini" and client.provider == "gemini"):
+            # Ответ готовится, пока идёт проверка: если это вопрос, первые слова уже в пути. Какая модель Claude нужна в
+            # режиме «авто», скажет только проверка — пока берём по виду вопроса
+            answering = client.for_level(guess_level(heard)) if getattr(client, "auto", False) else client
+            told = self._recent_lines(self._memory_s(client.provider))
+            early = EarlyAnswer(answering, self._build_request(
+                heard, told if heard in told else [*told, heard], heard, self._given_answers()), shot)
+        recent, seen = self._recent_questions()
+        return Check(heard, self._check_transcript(lines, recent), recent, seen, self._checker(client), shot, early)
 
     def _load_transcriber(self) -> Transcriber | None:
         """Модель из настроек, а если она не запускается на этом ПК — следующая подходящая (autosetup.load_plan)."""
@@ -684,20 +812,34 @@ class Pipeline:
             return
         self._listening = True
         self.refresh_status()
+        live = self._live = LiveSpeech(self._begin_live, self._live_heard) \
+            if hasattr(self._transcriber, "live") and self._cfg["whisper"]["live"] else None
+        dropped = 0
         try:
             while not self._stop.is_set():
                 chunk = capture.read(timeout=0.1)
                 flushes = self._flush_due()
                 if self._paused.is_set():
+                    if live is not None and segmenter.frames:
+                        self._events.live.emit(segmenter.serial, "", "")
                     segmenter.reset()
                     for token in flushes:
                         self._phrases.put(_Drain(token))
                     continue
                 phrases = segmenter.feed(chunk) if chunk is not None else [segmenter.flush_if_idle()]
                 self._last_onset = segmenter.last_onset
+                quiet = a["min_silence_ms"] / 1000
+                if live is not None:
+                    if live.follow(segmenter, idle=chunk is None):
+                        quiet = segmenter.quiet_s
+                        phrases.append(segmenter.cut())
+                    if segmenter.dropped != dropped:
+                        dropped = segmenter.dropped
+                        self._events.live.emit(dropped, "", "")
                 for phrase in phrases:
                     if phrase is not None:
-                        self._phrases.put((phrase, time.monotonic()))
+                        now = time.monotonic()
+                        self._phrases.put((phrase, Ended(now, quiet, segmenter.finished) if live is not None else now))
                 if flushes:
                     if (phrase := segmenter.flush()) is not None:
                         # Паузы после фразы не было, а время речи считается от её конца — как будто пауза прошла
@@ -705,6 +847,9 @@ class Pipeline:
                     for token in flushes:
                         self._phrases.put(_Drain(token))
         finally:
+            if live is not None:
+                live.stop()
+                self._events.live.emit(segmenter.serial, "", "")
             # Перезапуск посреди фразы: начало распознает преемник
             if self._successor is not None and not self._paused.is_set() and (phrase := segmenter.flush()) is not None:
                 self._phrases.put((phrase, time.monotonic() + a["min_silence_ms"] / 1000))
@@ -729,7 +874,7 @@ class Pipeline:
                 self._answered.add(heard_at)
             self._answer_from_bank(hit, ended_at, kind="auto", heard=heard, lines=lines, phrase_id=phrase_id)
             return
-        shot = self._shots.submit(self._grab_share)  # снимок делается, пока модель проверяет вопрос
+        shot = None
         question = heard
         check_ms = None
         record = {"kind": "auto", "heard": heard, "context": lines, "phrase_id": phrase_id}
@@ -744,19 +889,11 @@ class Pipeline:
             if client is None:
                 self._log_event(status="error", error=self._ai_error, **record)
                 return
-            mode = self._cfg["detector"]["early_answer"]
-            # В режиме «авто» модель Claude зависит от сложности вопроса, а её скажет только проверка
-            if not getattr(client, "auto", False) and (
-                    mode == "always" or (mode == "gemini" and client.provider == "gemini")):
-                # Ответ готовится, пока идёт проверка: если это вопрос, первые слова уже в пути
-                early = EarlyAnswer(client, self._build_request(
-                    heard, self._recent_lines(self._memory_s(client.provider)) or lines, heard, self._given_answers()), shot)
-            checker = self._checker(client)
-            recent, seen = self._recent_questions()
-            transcript = self._check_transcript(lines, recent)
-            started = time.monotonic()
+            check = self._take_ahead(ended_at, heard) or self._start_check(lines, client)
+            early, checker, shot = check.early, check.checker, check.shot
+            recent, seen, transcript = check.recent, check.seen, check.transcript
             try:
-                question = checker.check_question(transcript)
+                question = check.result()
             except Exception as e:
                 if early is not None:
                     early.close()
@@ -764,7 +901,7 @@ class Pipeline:
                 self._status(self._ai_error_text(e), "error")
                 self._log_event(status="error", error=str(e), model=checker.check_model, **record)
                 return
-            check_ms = _ms_since(started)
+            check_ms = check.ms
             log.info("Проверка вопроса за %.2f c → %s", check_ms / 1000, question or "не вопрос")
             self._note_subject(question)
             if isinstance(question, Unfinished):
@@ -785,7 +922,8 @@ class Pipeline:
             elif question and not isinstance(question, Aside) and (after := self._continuation(ended_at, heard_at)):
                 # Говорящий не стал ждать ответа: возможно, это риторический вопрос — перепроверяем с продолжением
                 log.info("После вопроса говорящий продолжил: %s", " / ".join(after))
-                if early is not None:
+                # По словам на лету перепроверка короткая — начатый ответ ещё пригодится, если вопрос настоящий
+                if early is not None and not isinstance(ended_at, Ended):
                     early.close()
                     early = None
                 try:
@@ -826,21 +964,43 @@ class Pipeline:
             return
         if heard_at is not None:
             self._answered.add(heard_at)
+        if (early is not None and getattr(client, "auto", False)
+                and LEVELS.get(getattr(question, "level", ""), 0) > LEVELS[guess_level(heard)]):
+            early.close()  # вопрос оказался сложнее, чем выглядел: ответит модель посильнее
+            early = None
         self._addressed_until = 0.0  # на обращение ответили — дальше снова ждём вопросительных слов
         # Без раннего ответа контекст берём свежий: пока шла проверка, могло прийти продолжение вопроса.
         self._answer(question, ended_at, kind="auto", heard=heard, check_ms=check_ms, phrase_id=phrase_id,
-                     screenshot=shot.result(), grab=False, early=early, level=getattr(question, "level", ""))
+                     screenshot=shot.result() if shot is not None else self._grab_share(), grab=False, early=early, level=getattr(question, "level", ""))
 
     def _continuation(self, ended_at: float, heard_at: float | None) -> list[str]:
         """Что сказали сразу после фразы-вопроса. Пусто — после вопроса была пауза (ждут ответа)."""
         wait = self._cfg["detector"]["rhetorical_wait_ms"] / 1000
         if not wait or heard_at is None:
             return []
-        while self._last_onset <= ended_at and (left := ended_at + wait - time.monotonic()) > 0:
+        # Фразу-вопрос закрыли раньше обычной паузы — и ждём от конца речи, а не от конца паузы
+        deadline = ended_at + wait - (ended_at.quiet if isinstance(ended_at, Ended) else 0)
+        while self._last_onset <= ended_at and (left := deadline - time.monotonic()) > 0:
             time.sleep(min(left, 0.05))
         if self._last_onset <= ended_at:
             return []
+        if isinstance(ended_at, Ended) and (words := self._next_words(ended_at.serial, heard_at)):
+            return words
         return self._next_phrases(heard_at, CONTINUATION_TIMEOUT_S) or ["(говорящий продолжает говорить без паузы)"]
+
+    def _next_words(self, serial: int, heard_at: float) -> list[str]:
+        """Начало следующей фразы — по словам на лету, не дожидаясь, пока её договорят."""
+        deadline = time.monotonic() + CONTINUATION_WORDS_S
+        while time.monotonic() < deadline and not self._stop.is_set():
+            with self._recent_lock:
+                after = [text for moment, text in self._recent if moment > heard_at]
+            number, text = self._live_text
+            if after:
+                return after
+            if number > serial and len(text.split()) >= CONTINUATION_WORDS:
+                return [text]
+            time.sleep(0.05)
+        return []
 
     def _next_phrases(self, heard_at: float | None, timeout: float, ended_at: float | None = None) -> list[str]:
         """Фразы, сказанные после этой; если их ещё нет — ждёт первую. ended_at — когда кончилась эта: если после неё уже
@@ -959,7 +1119,9 @@ class Pipeline:
 
         if screenshot is None and grab:
             screenshot = self._grab_screenshot()
-        if getattr(client, "auto", False):
+        if early is not None:
+            client = early.client
+        elif getattr(client, "auto", False):
             client = client.for_level(level or guess_level(question or heard, screenshot is not None))
         # short — ход занятия для Claude, если переспросят у него: не длиннее, чем он видит сам
         self._asked[answer_id] = {"question": question, "heard": heard, "lines": lines, "short": short,

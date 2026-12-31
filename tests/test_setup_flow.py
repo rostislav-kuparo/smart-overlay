@@ -33,6 +33,9 @@ def flow(qapp, tmp_path, downloads):  # noqa: F811
         setup = SetupFile(tmp_path / "setup.json")
         if fresh:
             setup.update(state="new")
+        else:  # настроенный ПК с Whisper; польского TinyASR не знает
+            store.update(lambda cfg: (cfg["whisper"].update(model="large-v3-turbo"),
+                                      cfg["language"].update(speech="pl")) and None)
         log = []
         f = SetupFlow(store, setup, recording=lambda: f.is_recording, hold=lambda: log.append("hold"),
                       release=lambda after: log.append("release"), apply=lambda old, new: log.append("apply"),
@@ -58,7 +61,7 @@ def test_first_run_picks_tests_and_applies(flow):
     f.wait()
     assert f.phase == DONE and f.whisper() == {
         "role": "speech", "model": "large-v3-turbo", "device": "cpu", "compute_type": "int8", "beam_size": 1,
-        "terms": ""}
+        "terms": "", "live": True}
     assert f.store.get()["language"]["speech"] == "pl"
     assert f.log[-1] == "release" and f.log.count("release") >= 1
     assert (f.setup.state, f.setup.speed) == ("done", Speed(9, 10))
@@ -77,10 +80,10 @@ def test_first_run_without_a_gpu_picks_tiny(flow):
     assert not any("выключены" in line for line in result["text"])  # отвечает и во время записи
 
 
-def test_light_role_on_a_gpu_pc(flow):
+def test_tiny_is_the_default_on_a_gpu_pc_too(flow):
     f = flow(NVIDIA)
-    assert f.state()["roles"][1]["title"] == "Лёгкая"
-    f.start("backup", "uk")
+    assert [r["id"] for r in f.state()["roles"]] == ["full", "slides", "receive"]
+    f.start("full", "uk")
     f.wait()
     assert f.whisper()["model"] == "tinyasr"
 
@@ -118,7 +121,7 @@ def test_backup_role_never_takes_the_large_model(flow, downloads):  # noqa: F811
 
 def test_skip_uses_the_table_and_second_launch_asks_nothing(flow):
     f = flow(NVIDIA)
-    f.skip("uk")
+    f.skip("pl")
     assert f.phase == DONE and names([Rung.of(f.store.get())]) == ["turbo cuda float16"]
     assert "release" in f.log and f.setup.state == "skipped" and not f.fresh
     assert "не проверена" in " ".join(f.state()["result"]["text"])
@@ -166,13 +169,13 @@ def _app():
 def test_refit_changes_nothing_without_consent(flow):
     f = flow(PC, fresh=False, speeds={"turbo cpu int8": (9, 10)})
     before = dict(f.whisper())
-    f.start("full", "ru")
+    f.start("full", "pl")
     f.wait()
     assert f.phase == PROPOSED and f.whisper() == before and f.log == ["hold", "release"]
     assert f.state()["current"] == "large-v3-turbo · видеокарта · float16"
     f._act("keep", {})
     assert f.phase == CHOOSE and f.whisper() == before
-    f.start("full", "ru")
+    f.start("full", "pl")
     f.wait()
     f.is_recording = True
     f._act("apply", {})  # урок начался, пока человек думал
@@ -184,7 +187,7 @@ def test_refit_changes_nothing_without_consent(flow):
 
 def test_refit_that_confirms_the_current_model(flow):
     f = flow(NVIDIA, fresh=False)
-    f.start("full", "ru")
+    f.start("full", "pl")
     f.wait()
     assert f.phase == DONE and "apply" not in f.log and f.setup.rung == Rung.of(f.store.get())
 
@@ -192,7 +195,7 @@ def test_refit_that_confirms_the_current_model(flow):
 def test_refit_is_refused_while_recording(flow):
     f = flow(NVIDIA, fresh=False)
     f.is_recording = True
-    f.start("full", "ru")
+    f.start("full", "pl")
     assert f.phase == CHOOSE and f.log == [] and f.state()["recording"]
 
 
@@ -200,7 +203,7 @@ def test_refit_can_be_cancelled(flow, monkeypatch):
     f = flow(PC, fresh=False)
     before = dict(f.whisper())
     monkeypatch.setattr(f, "_make", lambda *args: f.cancel() or Machine().make(*args))
-    f.start("full", "ru")
+    f.start("full", "pl")
     f.wait()
     assert f.phase == CHOOSE and f.whisper() == before and f.log == ["hold", "release"]
 
@@ -350,6 +353,7 @@ def test_refit_waits_for_the_end_of_the_recording(app):
 
 def test_configured_pc_is_only_told(app, qapp, monkeypatch):  # noqa: F811
     c = app(PC)
+    c.store.update(lambda cfg: cfg["whisper"].update(model="large-v3-turbo"))
     told = []
     c.setup_offered.connect(told.append)
     c.setup_offered.connect(c._offer_setup)

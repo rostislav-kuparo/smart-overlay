@@ -39,6 +39,24 @@ html, body {
   -webkit-app-region: drag;
 }
 
+/* Панель растянули руками: ширина — какую выбрали; кнопкам не хватает места — они уходят на вторую строку */
+body.sized #root { width: var(--bar); }
+body.sized #bar { flex-wrap: wrap; }
+body.sized #state { flex: 1 1 90px; }
+body.sized #tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+
+/* Края, за которые панель растягивают */
+#root { position: relative; }
+.edge { position: absolute; z-index: 10; -webkit-app-region: no-drag; touch-action: none; }
+.edge[data-edge="w"], .edge[data-edge="e"] { top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.edge[data-edge="w"], .edge[data-edge="sw"] { left: 0; }
+.edge[data-edge="e"], .edge[data-edge="se"] { right: 0; }
+.edge[data-edge="s"] { left: 0; right: 0; bottom: 0; height: 5px; cursor: ns-resize; }
+.edge[data-edge="sw"], .edge[data-edge="se"] { bottom: 0; width: 12px; height: 12px; }
+.edge[data-edge="sw"] { cursor: nesw-resize; }
+.edge[data-edge="se"] { cursor: nwse-resize; }
+.edge:hover, .edge.held { background: rgba(185, 173, 255, 0.35); }
+
 body.moving #root { outline: 2px dashed var(--accent-strong); outline-offset: -2px; border-radius: 8px; }
 
 /* ---------- панель ---------- */
@@ -170,7 +188,7 @@ svg.filled { fill: currentColor; stroke: none; }
 #subject.unset { background: rgba(250, 204, 21, 0.14); color: #fde68a; }
 #subject.unset:hover { background: rgba(250, 204, 21, 0.24); }
 
-#drawer { max-height: 240px; }
+#drawer { max-height: var(--drawer, 240px); height: var(--drawer, auto); }
 #picker { display: grid; gap: 2px; padding: 6px 8px 8px; max-height: 260px; user-select: none; }
 .pick {
   display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px; border-radius: 7px;
@@ -258,6 +276,11 @@ button.icon {
 .phrase { color: #b6b6c0; font-size: calc(var(--fs) - 1pt); line-height: 1.4; white-space: normal; animation: text-in 300ms ease-out both; }
 .phrase:last-child { color: var(--text); }
 .phrase time { color: var(--faint); font-size: calc(var(--fs) - 2.5pt); margin-right: 6px; font-variant-numeric: tabular-nums; }
+/* Фразу ещё говорят: законченные предложения — обычные, начатое — бледнее и курсивом, пока слова не уточнятся */
+#live { animation: none; }
+#live[hidden] { display: none; }
+#live-maybe { color: var(--muted); font-style: italic; opacity: 0.8; }
+.phrase:has(+ #live[hidden]) { color: var(--text); }
 #empty { color: var(--faint); font-size: calc(var(--fs) - 2pt); font-style: italic; }
 @keyframes text-in { from { opacity: 0; } to { opacity: 1; } }
 

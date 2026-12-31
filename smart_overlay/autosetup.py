@@ -138,9 +138,9 @@ def ladder(hw: Hardware, small_only: bool = False, struggled: tuple = (), langua
     if rungs:
         rungs += [r for r in cpu if r.full] + [r for r in little if fits(r, hw)]
     else:
-        rungs = [r for r in cpu if r == TINY_RUNG] + [r for r in little if fits(r, hw)] + [
-            r for r in cpu if r.full and r != TINY_RUNG]
+        rungs = [r for r in little if fits(r, hw)] + [r for r in cpu if r.full]
     rungs += [r for r in cpu if not r.full]
+    rungs.sort(key=lambda r: r != TINY_RUNG)  # TinyASR — первая и на ПК с видеокартой: слова на лету умеет только она
     return [r for r in rungs if not (small_only and r.full and r != TINY_RUNG) and r not in struggled and _enough_disk(r, hw)]
 
 
@@ -151,6 +151,10 @@ def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None, language: s
     экономнее (только на этот раз, настройки не меняются). Дальше — запасные: следующая точность той же модели, затем
     модель, подходящая процессору. Та же большая модель на процессоре отставала бы от речи на весь урок.
     """
+    if first.model == TINY:
+        plan = [first] if language in TINY_LANGUAGES else []
+        plan += [r for r in ladder(hw, language=language) if r.model != TINY] or ([] if plan else [first])
+        return plan
     if first.device == "cuda":
         lower = PRECISIONS[PRECISIONS.index(first.compute_type) + 1:] if first.compute_type in PRECISIONS else ()
         same = [Rung(first.model, "cuda", p, first.beam_size) for p in lower if not hw.cuda_types or p in hw.cuda_types]
@@ -167,7 +171,6 @@ def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None, language: s
             plan += small + cpu
     else:
         plan = [first] + [r for r in cpu_rungs(hw, language) if first.full and (r == TINY_RUNG or not r.full)]
-        plan = [r for r in plan if r is first or r.model != first.model]
     return [r for i, r in enumerate(plan) if r not in plan[:i] and (r == first or _enough_disk(r, hw))]
 
 
@@ -374,11 +377,13 @@ def offer_reason(cfg: dict, hw: Hardware, setup: SetupFile) -> str:
         return "slow"
     if current.model == TINY:
         return ""
-    if current.device == "cuda":
-        return "" if hw.cuda else "no_cuda"
-    if any(r.device == "cuda" for r in ladder(hw, struggled=setup.struggled_on(hw))[:1]):
-        return "cuda"
     language = cfg["language"]["speech"]
-    if current.full and not any(r.model == TURBO for r in cpu_rungs(hw, language)):
-        return "weak"
-    return "tiny" if TINY_RUNG in ladder(hw, struggled=setup.struggled_on(hw), language=language) else ""
+    if current.device == "cuda" and not hw.cuda:
+        return "no_cuda"
+    if TINY_RUNG in ladder(hw, struggled=setup.struggled_on(hw), language=language):
+        return "tiny"
+    if current.device == "cuda":
+        return ""
+    if any(r.device == "cuda" for r in ladder(hw, struggled=setup.struggled_on(hw), language=language)[:1]):
+        return "cuda"
+    return "weak" if current.full and not any(r.model == TURBO for r in cpu_rungs(hw, language)) else ""

@@ -82,3 +82,15 @@ def test_short_phrase_gets_a_run_up_and_a_second_try(monkeypatch):
     heard.clear()
     assert t.transcribe(np.ones(5 * 16000, dtype=np.float32)) == ""  # длинная: как есть и без повтора
     assert heard == [5]
+
+
+@pytest.mark.skipif(models.cached_path(models.TINY) is None, reason="модель не скачана")
+def test_real_live_phrase():
+    t = TinyTranscriber(models.ensure(models.TINY), "uk", 4, 4)
+    live = t.live("Потебня")
+    assert live.feed(np.zeros(16000, dtype=np.float32)) is False and live.text == ""
+    live.feed(tinyasr._fake_voice(2))
+    live.close()
+    live.close()  # второй раз — ничего
+    with pytest.raises(TinyError):
+        t._reply(t._lib.so_live_push(None, None, 0))

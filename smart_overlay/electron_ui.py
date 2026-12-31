@@ -352,6 +352,7 @@ class ElectronStatus(QObject):
     ask_closed = Signal()  # список закрыли, ничего не выбрав
     picked = Signal(str, str)  # выбор в списке под тегом: ("preset" | "provider", значение)
     moved = Signal(int, int)
+    resized = Signal(int, int)  # ширина панели и высота распознанной речи, как их растянули; 0 — обычные
 
     ACTIONS = {"pause": "pause_clicked", "context": "context_clicked", "settings": "settings_clicked",
                "ask": "ask_clicked", "chat": "chat_clicked", "glass": "glass_clicked", "history": "history_clicked",
@@ -437,6 +438,10 @@ class ElectronStatus(QObject):
     def set_transcript(self, text: str) -> None:
         self._host.send({"type": "transcript", "text": text, "time": datetime.now().strftime("%H:%M")})
 
+    def set_live(self, serial: int, sure: str, maybe: str) -> None:
+        """Фраза, которую ещё говорят; обе строки пусты — убрать её."""
+        self._host.send({"type": "live", "id": serial, "sure": sure, "maybe": maybe})
+
     def show(self) -> None:
         self.setVisible(True)
 
@@ -467,7 +472,8 @@ class ElectronStatus(QObject):
         cfg = self._cfg
         x, y = to_physical(cfg["x"], cfg["y"])
         state = dict(self._state, click_through=cfg["click_through"], collapsed=cfg["collapsed"], style=style_of(cfg),
-                     place={"position": cfg["position"], "x": x, "y": y, "margin": cfg["margin"]})
+                     place={"position": cfg["position"], "x": x, "y": y, "margin": cfg["margin"]},
+                     size={"width": cfg["bar_width"], "height": cfg["drawer_height"]})
         self._host.send({"type": "status", "state": state})
 
     def _on_event(self, message: dict) -> None:
@@ -482,6 +488,8 @@ class ElectronStatus(QObject):
             getattr(self, self.ACTIONS[message["action"]]).emit()
         elif kind == "status_moved":
             self.moved.emit(*from_physical(message["x"], message["y"]))
+        elif kind == "status_resized":
+            self.resized.emit(int(message["width"]), int(message["height"]))
         elif kind == "status_bounds":
             left, top = from_physical(message["x"], message["y"])
             right, bottom = from_physical(message["x"] + message["width"] - 1, message["y"] + message["height"] - 1)

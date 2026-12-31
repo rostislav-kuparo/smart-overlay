@@ -47,8 +47,13 @@ def _library() -> ctypes.CDLL:
     lib.so_transcribe.restype = pointer
     lib.so_detect.argtypes = [pointer, pointer, size, text]
     lib.so_detect.restype = pointer
-    lib.so_free.argtypes = lib.so_free_text.argtypes = [pointer]
-    lib.so_free.restype = lib.so_free_text.restype = None
+    lib.so_live_new.argtypes = [pointer, text, ctypes.c_uint32, text, ctypes.c_float, ctypes.c_uint32,
+                                ctypes.POINTER(pointer)]
+    lib.so_live_new.restype = pointer
+    lib.so_live_push.argtypes = [pointer, pointer, size]
+    lib.so_live_push.restype = pointer
+    for name in ("so_free", "so_free_text", "so_live_free"):
+        getattr(lib, name).argtypes, getattr(lib, name).restype = [pointer], None
     return lib
 
 
@@ -84,6 +89,10 @@ class TinyTranscriber:
             raise TinyError(reply["error"])
         return reply
 
+    def live(self, hotwords: str = "", low_cpu: bool = False) -> "LivePhrase":
+        """Распознавание фразы, пока её говорят."""
+        return LivePhrase(self, _phrases(hotwords), low_cpu)
+
     def _detect(self, audio: np.ndarray) -> None:
         if len(audio) < DETECT_MIN_S * SAMPLE_RATE:
             return
@@ -98,7 +107,7 @@ class TinyTranscriber:
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         if self._auto:
             self._detect(audio)
-        phrases = "\n".join(word.strip() for word in hotwords.split(",") if word.strip())
+        phrases = _phrases(hotwords)
         if len(audio) >= SHORT_S * SAMPLE_RATE:
             words = self._words(audio, phrases)
         else:
@@ -128,6 +137,51 @@ class TinyTranscriber:
         started = time.perf_counter()
         self.transcribe(voice)
         return time.perf_counter() - started
+
+
+def _phrases(hotwords: str) -> str:
+    return "\n".join(word.strip() for word in hotwords.split(",") if word.strip())
+
+
+class LivePhrase:
+    """Одна фраза на лету: feed() отдаёт кусок звука, sure / maybe / tail — что слышно к этому моменту. Окончательный
+    текст фразы всё равно даёт transcribe(): живой только показывает слова и замечает, что человек договорил."""
+
+    def __init__(self, owner: TinyTranscriber, phrases: str, low_cpu: bool):
+        self._live = None
+        self._owner = owner  # модели должны жить дольше сеанса
+        live = ctypes.c_void_p()
+        owner._reply(owner._lib.so_live_new(owner._engine, owner._language.encode(), owner._beam_size,
+                                            phrases.encode("utf-8"), HOTWORD_SCORE, int(low_cpu), ctypes.byref(live)))
+        self._live = live
+        self.sure = ""  # законченные предложения
+        self.maybe = ""  # начатое: перечитано целиком, но ещё может уточниться
+        self.tail = ""  # только что услышанное
+
+    @property
+    def text(self) -> str:
+        return " ".join(part for part in (self.sure, self.maybe, self.tail) if part)
+
+    def feed(self, audio: np.ndarray) -> bool:
+        """True — пауза, и похоже, что человек договорил."""
+        audio = np.ascontiguousarray(audio, dtype=np.float32)
+        ended = False
+        for kind, *values in self._owner._reply(
+                self._owner._lib.so_live_push(self._live, audio.ctypes.data, len(audio)))["events"]:
+            if kind == "sure":
+                self.sure, self.maybe, self.tail = f"{self.sure} {values[0]}".strip(), "", ""
+            elif kind == "maybe":
+                self.maybe, self.tail = values
+            else:
+                ended = values[0] > 0.5
+        return ended
+
+    def close(self) -> None:
+        if self._live:
+            self._owner._lib.so_live_free(self._live)
+            self._live = None
+
+    __del__ = close
 
 
 def _fake_voice(seconds: float) -> np.ndarray:

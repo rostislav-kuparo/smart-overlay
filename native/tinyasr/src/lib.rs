@@ -10,7 +10,12 @@
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use engine::{lid, Files, Models, Transcription};
+use engine::{lid, Event, Files, Models, Options, Session, Transcription, Word};
+
+/// Живое распознавание одной фразы. Держит ссылку на модели: Engine освобождать только после него.
+pub struct Live {
+    session: Session<'static>,
+}
 
 pub struct Engine {
     models: Models,
@@ -142,4 +147,78 @@ pub unsafe extern "C" fn so_detect(engine: *const Engine, pcm: *const f32, n: us
         json.push_str(&format!(",\"p\":{:.3}}}", if p.is_finite() { p } else { 0.0 }));
         Ok(json)
     })
+}
+
+fn plain(words: &[Word], out: &mut String) {
+    let mut line = String::new();
+    for word in words {
+        if !line.is_empty() && !word.join {
+            line.push(' ');
+        }
+        line.push_str(&word.text);
+    }
+    quote(&line, out);
+}
+
+/// Начать живое распознавание. phrases, score — как в so_transcribe; low_cpu — реже перечитывать начатое предложение.
+/// Успех — {} и *out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn so_live_new(engine: *const Engine, lang: *const c_char, beam: u32, phrases: *const c_char,
+                                     score: f32, low_cpu: u32, out: *mut *mut Live) -> *mut c_char {
+    reply(|| {
+        // SAFETY: Engine живёт дольше Live — это обещает вызывающий (tinyasr.py держит ссылку)
+        let engine: &'static Engine = unsafe { engine.as_ref() }.ok_or("no engine")?;
+        let started = std::time::Instant::now();
+        let options = Options {
+            clock: Some(Box::new(move || started.elapsed().as_secs_f64())),
+            beam: beam.max(1) as usize,
+            low_cpu: low_cpu != 0,
+            ..Options::default()
+        };
+        let mut session = Session::new(&engine.models, unsafe { text(lang) }, options)?;
+        let phrases: Vec<&str> = unsafe { text(phrases) }.lines().filter(|p| !p.trim().is_empty()).collect();
+        session.set_context_phrases(&phrases, score);
+        unsafe { *out = Box::into_raw(Box::new(Live { session })) };
+        Ok(String::from("{}"))
+    })
+}
+
+/// Следующий кусок звука. Ответ — список событий: ["sure", "слова"] — окончательно; ["maybe", "слова", "слова"] —
+/// начатое предложение (перечитанное и только что услышанное), заменяет прежнее; ["end", p] — пауза, вероятность, что
+/// человек договорил.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn so_live_push(live: *mut Live, pcm: *const f32, n: usize) -> *mut c_char {
+    reply(|| {
+        let live = unsafe { live.as_mut() }.ok_or("no session")?;
+        let mut json = String::from("{\"events\":[");
+        for (i, event) in live.session.push(unsafe { slice(pcm, n) }).iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            match event {
+                Event::Commit(words) | Event::Replace(words) => {
+                    json.push_str("[\"sure\",");
+                    plain(words, &mut json);
+                }
+                Event::Partial { open, tail } => {
+                    json.push_str("[\"maybe\",");
+                    plain(open, &mut json);
+                    json.push(',');
+                    plain(tail, &mut json);
+                }
+                Event::Eou { p, .. } => json.push_str(&format!("[\"end\",{:.3}", if p.is_finite() { *p } else { 0.0 })),
+            }
+            json.push(']');
+        }
+        json.push_str("]}");
+        Ok(json)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn so_live_free(live: *mut Live) {
+    if !live.is_null() {
+        let live = unsafe { Box::from_raw(live) };
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(live)));
+    }
 }

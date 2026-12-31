@@ -48,6 +48,7 @@ function handle(message) {
     case "style": answers.restyle(message.style); break;
     case "status": statusbar.applyState(message.state); break;
     case "status_visible": statusbar.setVisible(message.visible); break;
+    case "live": statusbar.live(message); break;
     case "transcript": statusbar.transcript(message.text, message.time); break;
     case "page": pages.open(message.page, message.url, message.icon, message.strings, message.style); break;
     case "tray": tray.update(message); break;

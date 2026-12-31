@@ -73,7 +73,78 @@ function render() {
   // Сквозь панель проходят клики — кнопки бессмысленны, остаётся только состояние
   $("tools").hidden = Boolean(s.click_through && !s.move_mode);
   renderCollapsed(Boolean(s.collapsed), t);
+  if (s.size && Date.now() > sizeHeldUntil) size = { ...s.size };
+  applySize();
   if (s.style) document.documentElement.style.setProperty("--fs", `${s.style.font_size}pt`);
+}
+
+// ---------- растягивание за края ----------
+
+const MIN_WIDTH = 240;
+const MIN_DRAWER = 60;
+const OPEN_PULL = 16; // потянули закрытую панель вниз — раскрываем распознанную речь
+const SIZE_HOLD_MS = 1500; // после растягивания прежний размер из Python ещё может быть в пути
+let size = { width: 0, height: 0 }; // 0 — обычный
+let sizeHeldUntil = 0;
+let pull = null; // { edge, x, y, width, height }
+
+function applySize() {
+  const root = document.documentElement.style;
+  // Свёрнутая панель — всегда по кнопкам: в этом её смысл
+  document.body.classList.toggle("sized", size.width > 0 && !state.collapsed);
+  root.setProperty("--bar", `${size.width}px`);
+  if (size.height > 0) root.setProperty("--drawer", `${size.height}px`);
+  else root.removeProperty("--drawer");
+}
+
+function pullTo(event) {
+  const limit = (value, low, high) => Math.round(Math.min(Math.max(value, low), high));
+  const dx = event.screenX - pull.x;
+  const dy = event.screenY - pull.y;
+  if (/[we]/.test(pull.edge) && dx && !state.collapsed) {
+    size.width = limit(pull.width + (pull.edge.includes("w") ? -dx : dx), MIN_WIDTH, pull.maxWidth);
+  }
+  if (pull.edge.includes("s") && dy) {
+    if (!drawerOpen && dy > OPEN_PULL) toggleDrawer(true);
+    if (drawerOpen) size.height = limit(pull.height + dy, MIN_DRAWER, pull.maxHeight);
+  }
+  applySize();
+}
+
+function finishPull(edge) {
+  sizeHeldUntil = Date.now() + SIZE_HOLD_MS;
+  // Через кадр: последний размер страницы должен дойти до окна раньше, чем оно встанет на место
+  requestAnimationFrame(() => requestAnimationFrame(() => send({ action: "stretch", phase: "end", edge, ...size })));
+}
+
+for (const edge of document.querySelectorAll(".edge")) {
+  const name = edge.dataset.edge;
+  edge.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    edge.setPointerCapture(event.pointerId);
+    edge.classList.add("held");
+    sizeHeldUntil = Infinity;
+    const { offsetWidth: width, offsetHeight: whole } = $("root");
+    const height = drawerOpen ? $("drawer").offsetHeight : 0;
+    const right = screen.availLeft + screen.availWidth;
+    pull = { edge: name, x: event.screenX, y: event.screenY, width, height, // дальше края экрана не растягиваем
+      maxWidth: Math.max(MIN_WIDTH, name.includes("w") ? window.screenX + width - screen.availLeft : right - window.screenX),
+      maxHeight: Math.max(MIN_DRAWER, screen.availTop + screen.availHeight - window.screenY - (whole - height)) };
+    send({ action: "stretch", phase: "start", edge: name });
+  });
+  edge.addEventListener("pointermove", (event) => { if (pull) pullTo(event); });
+  edge.addEventListener("lostpointercapture", () => {
+    if (!pull) return;
+    pull = null;
+    edge.classList.remove("held");
+    finishPull(name);
+  });
+  edge.addEventListener("dblclick", () => { // обычный размер
+    if (/[we]/.test(name)) size.width = 0;
+    if (name.includes("s")) size.height = 0;
+    applySize();
+    finishPull(name);
+  });
 }
 
 // Свёрнутая панель: остаются «Спросить», возврат окна, стрелка и всё, что сейчас включено. Панель сужается ровно на
@@ -99,11 +170,26 @@ function addPhrase(text, time) {
   const stamp = document.createElement("time");
   stamp.textContent = time;
   row.append(stamp, text);
-  list.append(row);
-  while (list.children.length > MAX_PHRASES) list.firstChild.remove();
+  list.insertBefore(row, $("live")); // строка на лету — всегда последняя
+  while (list.children.length > MAX_PHRASES + 1) list.firstChild.remove();
   $("empty").hidden = true;
   const drawer = $("drawer");
   drawer.scrollTop = drawer.scrollHeight;
+}
+
+// Фраза, которую ещё говорят. Номер — чтобы итог прежней фразы не стёр слова уже начатой следующей
+let liveId = 0;
+function showLive({ id, sure, maybe }) {
+  if (id < liveId) return;
+  liveId = id;
+  const drawer = $("drawer");
+  const follow = drawer.scrollHeight - drawer.scrollTop - drawer.clientHeight < 40; // читают старое — не дёргаем
+  $("live").hidden = !sure && !maybe;
+  $("live-sure").textContent = sure ? sure + " " : "";
+  $("live-maybe").textContent = maybe;
+  if (sure || maybe) $("empty").hidden = true;
+  else if ($("phrases").children.length === 1) $("empty").hidden = false;
+  if (follow) drawer.scrollTop = drawer.scrollHeight;
 }
 
 // Список под тегом — внутри панели: окно растёт вниз, ширина та же, фокус у Teams не отнимается
@@ -163,6 +249,8 @@ window.overlay.onMessage((message) => {
     render();
   } else if (message.type === "transcript") {
     addPhrase(message.text, message.time);
+  } else if (message.type === "live") {
+    showLive(message);
   } else if (message.type === "ask") {
     if (message.action === "close") window.Ask.close();
     else {

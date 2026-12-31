@@ -546,7 +546,7 @@ const FIELD_ICONS = {
   "claude.daily_limit": "wallet",
   "audio.device": "speaker", "audio.vad_threshold": "audio-waveform", "audio.min_silence_ms": "pause",
   "audio.min_speech_ms": "timer", "audio.max_phrase_s": "hourglass",
-  "whisper.model": "package", "whisper.device": "cpu", "whisper.compute_type": "binary", "whisper.beam_size": "split", "whisper.terms": "book-open",
+  "whisper.model": "package", "whisper.device": "cpu", "whisper.compute_type": "binary", "whisper.beam_size": "split", "whisper.terms": "book-open", "whisper.live": "audio-lines",
   "detector.auto_answer": "message-square-reply", "detector.use_llm_check": "shield-check",
   "detector.rhetorical_wait_ms": "hourglass", "detector.check_by": "scan-search", "detector.early_answer": "fast-forward",
   "detector.names": "at-sign", "detector.memory_minutes": "history",
@@ -1574,6 +1574,7 @@ const HIDDEN_WHEN = {
   "whisper.device": () => values.whisper.model === "tinyasr",
   "whisper.compute_type": () => values.whisper.model === "tinyasr",
   "whisper.terms": () => values.whisper.model !== "tinyasr",
+  "whisper.live": () => values.whisper.model !== "tinyasr",
 };
 const REDRAW = { "whisper.model": ["whisper"], "claude.auto_model": ["claude"], "detector.check_by": ["ai", "claude"] };
 

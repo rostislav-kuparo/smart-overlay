@@ -14,6 +14,10 @@ let programmatic = false;
 let lastSent = "";
 let questionShownAt = 0;
 let questionOpen = false;
+let handle = null; // выступ над панелью: за него её перетаскивают
+let held = null; // панель держат за выступ: { cursor, bounds }
+let stretch = null; // панель растягивают: какие края стоят на месте — { edge, left, right, top }
+const HANDLE = { width: 76, height: 13 };
 let resize = null; // идёт плавное изменение высоты: { timer }
 const RESIZE_MS = 160; // блоки под панелью выдвигаются плавно, а не скачком
 const RESIZE_FRAME_MS = 8;
@@ -36,6 +40,8 @@ function ensureWindow() {
     send({ type: "status_moved", x: p.x, y: p.y });
     reportBounds();
   });
+  for (const event of ["move", "resize", "show", "hide"]) win.on(event, placeHandle);
+  win.on("closed", () => { if (handle && !handle.isDestroyed()) handle.destroy(); });
   win.webContents.once("did-finish-load", () => {
     win.webContents.send("ui", { type: "state", state });
     place();
@@ -44,17 +50,113 @@ function ensureWindow() {
   return win;
 }
 
+// ---------- выступ ----------
+
+// Отдельное окошко: у самой панели системные тень, скругление и стекло, вырезать в ней выступ нельзя
+function ensureHandle() {
+  if (handle && !handle.isDestroyed()) return handle;
+  handle = floatingWindow("handle.html", {
+    ...HANDLE, resizable: false, transparent: true, backgroundColor: "#00000000", hasShadow: false, thickFrame: false,
+  });
+  // Ниже ~38 точек Windows окно не делает: лишнее отрезаем, иначе невидимый низ ловил бы щелчки по кнопкам панели
+  handle.setShape([{ x: 0, y: 0, width: HANDLE.width + 1, height: HANDLE.height }]);
+  handle.webContents.once("did-finish-load", () => { styleHandle(); placeHandle(); });
+  return handle;
+}
+
+function styleHandle() {
+  if (!handle || handle.isDestroyed()) return;
+  handle.setContentProtection(Boolean(state.style?.exclude_from_capture));
+  handle.setOpacity(state.style?.opacity ?? 1);
+  handle.webContents.send("ui", { type: "handle", title: state.strings?.drag });
+}
+
+function placeHandle() {
+  if (!win || win.isDestroyed()) return;
+  const h = ensureHandle();
+  if (h.webContents.isLoading()) return;
+  // Мышь проходит сквозь панель — и выступ не должен её ловить
+  if (!win.isVisible() || (state.click_through && !state.move_mode)) {
+    if (h.isVisible()) h.hide();
+    return;
+  }
+  const b = win.getBounds();
+  h.setBounds({ x: Math.round(b.x + (b.width - HANDLE.width) / 2), y: b.y - HANDLE.height + 1, ...HANDLE });
+  if (!h.isVisible()) h.showInactive();
+}
+
+// Панель поставили сюда руками: теперь это «своё место»
+function movedByHand() {
+  const b = win.getBounds();
+  const p = toPhysical({ x: b.x, y: b.y });
+  state = { ...state, place: { ...state.place, position: "custom", x: p.x, y: p.y } };
+  send({ type: "status_moved", x: p.x, y: p.y });
+  reportBounds();
+}
+
+function drag(phase) {
+  if (!win || win.isDestroyed()) return;
+  if (phase === "start") {
+    stopResize();
+    held = { cursor: screen.getCursorScreenPoint(), bounds: win.getBounds() };
+    return;
+  }
+  if (!held) return;
+  const cursor = screen.getCursorScreenPoint();
+  const { bounds } = held;
+  const area = screen.getDisplayNearestPoint(cursor).workArea;
+  const x = bounds.x + cursor.x - held.cursor.x;
+  const y = bounds.y + cursor.y - held.cursor.y;
+  const next = { x: Math.min(Math.max(x, area.x), Math.max(area.x, area.x + area.width - bounds.width)),
+    y: Math.min(Math.max(y, area.y + HANDLE.height), Math.max(area.y + HANDLE.height, area.y + area.height - bounds.height)),
+    width: bounds.width, height: bounds.height };
+  const moved = cursor.x !== held.cursor.x || cursor.y !== held.cursor.y;
+  if (moved) {
+    programmatic = true;
+    placeWindow(win, next);
+    programmatic = false;
+  }
+  if (phase === "end") {
+    held = null;
+    if (moved) movedByHand();
+    place();
+  }
+}
+
+// ---------- растягивание ----------
+
+// Размер считает страница (она знает, сколько места нужно кнопкам), здесь — какой край стоит на месте
+function stretching({ phase, edge, width, height }) {
+  if (!win || win.isDestroyed()) return;
+  if (phase === "start") {
+    stopResize();
+    const b = win.getBounds();
+    stretch = { edge: String(edge), left: b.x, right: b.x + b.width, top: b.y };
+    return;
+  }
+  const before = win.getBounds();
+  const wasStretching = Boolean(stretch);
+  stretch = null;
+  const whole = (value) => Math.max(0, Math.round(Number(value) || 0));
+  send({ type: "status_resized", width: whole(width), height: whole(height) });
+  if (!wasStretching) return; // двойной щелчок: обычный размер, место прежнее
+  const home = targetBounds();
+  if (Math.abs(home.x - before.x) > 2 || Math.abs(home.y - before.y) > 2) movedByHand();
+  place();
+}
+
 function targetBounds() {
   const place = state.place || { position: "top-right", margin: 24 };
   const width = size.width;
   const height = size.height;
+  if (stretch) return { x: stretch.edge.includes("w") ? stretch.right - width : stretch.left, y: stretch.top, width, height };
   const margin = place.margin ?? 24;
   if (place.position === "custom") {
     const anchor = toDip({ x: place.x, y: place.y });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + 20, y: anchor.y + 20 }).workArea;
     return {
       x: Math.min(Math.max(anchor.x, area.x), area.x + area.width - width),
-      y: Math.min(Math.max(anchor.y, area.y), area.y + area.height - height),
+      y: Math.max(Math.min(anchor.y, area.y + area.height - height), area.y + HANDLE.height), // сверху — место выступу
       width, height,
     };
   }
@@ -63,7 +165,7 @@ function targetBounds() {
   const bottom = place.position.startsWith("bottom");
   return {
     x: right ? area.x + area.width - width - margin : area.x + margin,
-    y: bottom ? area.y + area.height - height - margin : area.y + margin,
+    y: bottom ? area.y + area.height - height - margin : area.y + Math.max(margin, HANDLE.height),
     width, height,
   };
 }
@@ -88,7 +190,7 @@ function stopResize() {
 
 // Если поменялась только высота (раскрыли или свернули блок), окно растёт от своего края плавно
 function place() {
-  if (!win || win.isDestroyed() || dragging) return;
+  if (!win || win.isDestroyed() || dragging || held) return;
   const target = targetBounds();
   const now = win.getBounds();
   // При масштабе 150 % Windows округляет размеры окна: разница в пиксель — то же самое
@@ -102,7 +204,7 @@ function place() {
   // Поменялась только высота (раскрыли блок или пришло состояние, пока он выдвигается) — плавно
   const heightOnly = sameWidth && (near(now.y, target.y) || near(now.y + now.height, target.y + target.height));
   stopResize();
-  if (!heightOnly || !win.isVisible()) {
+  if (!heightOnly || !win.isVisible() || stretch) {
     programmatic = true;
     placeWindow(win, target);
     programmatic = false;
@@ -112,7 +214,7 @@ function place() {
   const started = Date.now();
   const from = now;
   resize = { timer: setInterval(() => {
-    if (!win || win.isDestroyed() || dragging) return stopResize();
+    if (!win || win.isDestroyed() || dragging || held || stretch) return stopResize();
     const t = Math.min(1, (Date.now() - started) / RESIZE_MS);
     const k = easeOut(t);
     const goal = targetBounds();
@@ -143,11 +245,19 @@ function applyState(next) {
   w.setIgnoreMouseEvents(Boolean(state.click_through && !state.move_mode));
   if (!w.webContents.isLoading()) w.webContents.send("ui", { type: "state", state });
   place();
+  styleHandle();
+  placeHandle();
 }
 
 function transcript(text, time) {
   const w = ensureWindow();
   if (!w.webContents.isLoading()) w.webContents.send("ui", { type: "transcript", text, time });
+}
+
+// Фраза, которую ещё говорят: слова могут уточниться
+function live(message) {
+  const w = ensureWindow();
+  if (!w.webContents.isLoading()) w.webContents.send("ui", message);
 }
 
 // «Спросить текстом»: поле под панелью; на это время окно может взять фокус
@@ -203,6 +313,10 @@ function setup() {
       send({ type: "status_action", action: "ask_pick", value: String(action.value ?? "") });
     } else if (action && action.action === "ask_closed") {
       send({ type: "status_action", action: "ask_closed" });
+    } else if (action && action.action === "drag") {
+      drag(action.phase);
+    } else if (action && action.action === "stretch") {
+      stretching(action);
     } else if (action && action.action === "chat_ask" && typeof action.text === "string" && action.text.trim()) {
       send({ type: "chat_ask", text: action.text.trim().slice(0, 4000) });
     } else if (action && action.action === "chat_closed" && win && !win.isDestroyed()) {
@@ -221,4 +335,4 @@ function visibleBounds() {
   return win && !win.isDestroyed() && win.isVisible() ? win.getBounds() : null;
 }
 
-module.exports = { setup, applyState, transcript, setVisible, question, ask, visibleBounds };
+module.exports = { setup, applyState, transcript, live, setVisible, question, ask, visibleBounds };

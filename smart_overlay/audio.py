@@ -1,5 +1,6 @@
 """Захват системного звука (WASAPI loopback) и нарезка потока на фразы с помощью Silero VAD."""
 
+import itertools
 import logging
 import queue
 import time
@@ -107,6 +108,10 @@ class SileroVAD:
         return probs.reshape(-1)
 
 
+# Номера фраз общие для всех сегментаторов: после перезапуска распознавания панель не спутает новую фразу со старой
+_serials = itertools.count(1)
+
+
 class PhraseSegmenter:
     """Собирает окна с речью во фразы; фраза заканчивается после паузы длиной min_silence_ms."""
 
@@ -132,12 +137,29 @@ class PhraseSegmenter:
         self._pending = np.zeros(0, dtype=np.float32)
         self._last_audio = time.monotonic()
         self.last_onset = 0.0  # когда в последний раз началась речь (time.monotonic())
+        self.serial = 0  # номер начатой (или последней) фразы
+        self.finished = 0  # номер последней законченной
+        self.dropped = 0  # …и последней, которую сочли слишком короткой
         self._clear_phrase()
 
     def _clear_phrase(self) -> None:
         self._phrase: list[np.ndarray] = []
         self._speech_frames = 0
         self._silence_run = 0
+
+    @property
+    def frames(self) -> list[np.ndarray]:
+        """Начатая фраза: окна по FRAME отсчётов; пусто — сейчас не говорят."""
+        return self._phrase
+
+    @property
+    def quiet_s(self) -> float:
+        """Сколько уже длится пауза в начатой фразе."""
+        return self._silence_run * FRAME_MS / 1000 + max(0.0, time.monotonic() - self._last_audio - 0.05)
+
+    def cut(self) -> np.ndarray | None:
+        """Закрывает фразу раньше паузы; слишком короткую не трогает — пусть договорят."""
+        return self._finish(self._silence_run) if self._speech_frames >= self._min_speech else None
 
     def reset(self) -> None:
         self._pre_roll.clear()
@@ -175,6 +197,7 @@ class PhraseSegmenter:
             self._pre_roll.append(frame)
             if prob >= self._on:
                 self.last_onset = time.monotonic()
+                self.serial = next(_serials)
                 self._phrase = list(self._pre_roll)
                 self._pre_roll.clear()
                 self._speech_frames = 1
@@ -197,4 +220,7 @@ class PhraseSegmenter:
             frames = frames[:-cut]
         enough_speech = self._speech_frames >= self._min_speech
         self._clear_phrase()
+        self.finished = self.serial
+        if not enough_speech:
+            self.dropped = self.serial
         return np.concatenate(frames) if enough_speech else None

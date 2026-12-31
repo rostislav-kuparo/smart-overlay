@@ -346,16 +346,16 @@ SCHEMA: tuple[Section, ...] = (
                   ("slides", T("Только слайды и отметки", "Лише слайди та позначки", "Slides and marks only")),
                   ("receive", T("Только получать конспекты", "Лише отримувати конспекти", "Only receive notes")),
               )),
-        Field("model", "large-v3-turbo", T("Модель распознавания", "Модель розпізнавання", "Recognition model"),
+        Field("model", "tinyasr", T("Модель распознавания", "Модель розпізнавання", "Recognition model"),
               T("Скачивается при первом запуске. Модели меньше работают быстрее, но ошибаются чаще.",
                 "Завантажується під час першого запуску. Менші моделі працюють швидше, але частіше помиляються.",
                 "Downloaded on first run. Smaller models are faster but make more mistakes."),
               kind="select", options=(
-                  ("large-v3-turbo", T("large-v3-turbo — лучший баланс (1,6 ГБ)", "large-v3-turbo — найкращий баланс (1,6 ГБ)",
-                                       "large-v3-turbo — best balance (1.6 GB)")),
-                  ("tinyasr", T("TinyASR — без видеокарты, очень быстрая (40 МБ; укр., рус., англ.)",
-                                "TinyASR — без відеокарти, дуже швидка (40 МБ; укр., рос., англ.)",
-                                "TinyASR — no GPU, very fast (40 MB; Ukrainian, Russian, English)")),
+                  ("tinyasr", T("TinyASR — слова на лету, без видеокарты (40 МБ; укр., рус., англ.)",
+                                "TinyASR — слова на льоту, без відеокарти (40 МБ; укр., рос., англ.)",
+                                "TinyASR — live words, no GPU (40 MB; Ukrainian, Russian, English)")),
+                  ("large-v3-turbo", T("large-v3-turbo — для видеокарты (1,6 ГБ)", "large-v3-turbo — для відеокарти (1,6 ГБ)",
+                                       "large-v3-turbo — for a GPU (1.6 GB)")),
                   ("large-v3", T("large-v3 — точнее, медленнее (3 ГБ)", "large-v3 — точніша, повільніша (3 ГБ)",
                                  "large-v3 — more accurate, slower (3 GB)")),
                   ("medium", T("medium (1,5 ГБ)", "medium (1,5 ГБ)", "medium (1.5 GB)")),
@@ -385,6 +385,13 @@ SCHEMA: tuple[Section, ...] = (
               T("1 — чуть быстрее, 5 — чуть точнее.", "1 — трохи швидше, 5 — трохи точніше.",
                 "1 is slightly faster, 5 slightly more accurate."),
               min=1, max=10, step=1),
+        Field("live", True, T("Слова на лету", "Слова на льоту", "Live words"),
+              T("Речь видна в панели, пока её ещё говорят, а вопрос проверяется, не дожидаясь паузы, — ответ приходит "
+                "раньше. Нагружает процессор, пока кто-то говорит. Работает только с TinyASR.",
+                "Мовлення видно в панелі, поки його ще вимовляють, а питання перевіряється, не чекаючи паузи, — "
+                "відповідь приходить раніше. Навантажує процесор, поки хтось говорить. Працює лише з TinyASR.",
+                "Speech shows in the panel while it's still being spoken, and a question is checked without waiting for "
+                "the pause, so answers come sooner. Uses the CPU while someone is talking. TinyASR only.")),
         Field("terms", "", T("Термины и фамилии", "Терміни та прізвища", "Terms and names"),
               T("Редкие слова ваших занятий, через запятую: «Потебня, фразеологізм, Шевельов». TinyASR будет писать их "
                 "правильнее; учитываются первые 60. На Whisper не влияет.",
@@ -674,6 +681,9 @@ SCHEMA: tuple[Section, ...] = (
               )),
         Field("x", 0, T("X", "X", "X"), kind="hidden"),
         Field("y", 0, T("Y", "Y", "Y"), kind="hidden"),
+        # Размер панели, растянутой руками; 0 — обычный. Имена width и height заняты старыми настройками (_migrate)
+        Field("bar_width", 0, T("Ширина", "Ширина", "Width"), kind="hidden"),
+        Field("drawer_height", 0, T("Высота", "Висота", "Height"), kind="hidden"),
         Field("collapsed", False, T("Свернуть неактивные кнопки панели", "Згорнути неактивні кнопки панелі",
                                     "Collapse inactive toolbar buttons"),
               T("На панели остаются «Спросить сейчас» и то, что включено. Переключает и стрелка на самой панели.",

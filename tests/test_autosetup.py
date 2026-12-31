@@ -115,8 +115,7 @@ def test_tiny_comes_first_on_the_cpu(change, expected):
 
 
 def test_tiny_and_the_gpu():
-    assert names(ladder(NVIDIA))[:4] == ["turbo cuda float16", "turbo cuda int8_float16", "turbo cuda int8_float32",
-                                         "tinyasr cpu int8"]
+    assert names(ladder(NVIDIA))[:2] == ["tinyasr cpu int8", "turbo cuda float16"]  # слова на лету — только у неё
     assert names(ladder(replace(NVIDIA, vram_free_mb=1500)))[0] == "tinyasr cpu int8"  # точнее, чем small на видеокарте
     assert names(ladder(NVIDIA, small_only=True))[0] == "tinyasr cpu int8"
 
@@ -199,8 +198,10 @@ def test_load_plan_falls_back_to_tiny_first(nothing_cached):
     assert names(load_plan(Rung("large-v3-turbo", "cpu", "int8", 1), PC)) == [
         "turbo cpu int8", "tinyasr cpu int8", "small cpu int8"]
     tiny = Rung("tinyasr", "cpu", "int8", 7)
-    assert load_plan(tiny, PC) == [tiny, Rung("small", "cpu", "int8", 1)]
-    assert load_plan(tiny, PC, language="pl")[1:] == [Rung("small", "cpu", "int8", 1)]
+    assert names(load_plan(tiny, PC)) == ["tinyasr cpu int8", "turbo cpu int8", "small cpu int8"]
+    assert names(load_plan(tiny, NVIDIA))[:2] == ["tinyasr cpu int8", "turbo cuda float16"]
+    assert names(load_plan(tiny, NVIDIA, language="pl"))[0] == "turbo cuda float16"  # польского она не знает
+    assert load_plan(tiny, Hardware(avx2=False), language="pl") == [tiny]  # больше нечем — пусть скажет сама
 
 
 # ---------- тест скорости ----------
@@ -341,23 +342,28 @@ def config(**whisper):
     return cfg
 
 
+def turbo(speech="pl", **whisper):
+    cfg = config(**{"model": "large-v3-turbo", **whisper})
+    cfg["language"]["speech"] = speech
+    return cfg
+
+
 def test_configured_pc_is_offered_only_when_something_is_wrong(tmp_path):
     setup = SetupFile(tmp_path / "setup.json")
-    assert offer_reason(config(), NVIDIA, setup) == ""
-    assert offer_reason(config(), replace(NVIDIA, vram_free_mb=300), setup) == ""  # память занята сейчас, а не всегда
-    assert offer_reason(config(model="large-v3"), NVIDIA, setup) == ""
-    assert offer_reason(config(), PC, setup) == "no_cuda"
+    assert offer_reason(config(model="tinyasr"), NVIDIA, setup) == ""
+    assert offer_reason(turbo(speech="uk"), NVIDIA, setup) == "tiny" == offer_reason(
+        turbo(speech="uk", device="cpu"), PC, setup)
+    assert offer_reason(turbo(), NVIDIA, setup) == ""
+    assert offer_reason(turbo(), replace(NVIDIA, vram_free_mb=300), setup) == ""  # память занята сейчас, а не всегда
+    assert offer_reason(turbo(model="large-v3"), NVIDIA, setup) == ""
+    assert offer_reason(turbo(), PC, setup) == "no_cuda"
     cpu = {"device": "cpu", "compute_type": "int8"}
-    assert offer_reason(config(**cpu), NVIDIA, setup) == "cuda"
-    assert offer_reason(config(**cpu), PC, setup) == "tiny"
-    assert offer_reason(config(model="tinyasr"), NVIDIA, setup) == ""  # выбрал сам
-    polish = config(**cpu)
-    polish["language"]["speech"] = "pl"
-    assert offer_reason(polish, PC, setup) == ""
-    assert offer_reason(config(**cpu), replace(PC, cores=4, fast_cores=4), setup) == "weak"
-    assert offer_reason(config(role="slides"), NVIDIA, setup) == ""
+    assert offer_reason(turbo(**cpu), NVIDIA, setup) == "cuda"
+    assert offer_reason(turbo(**cpu), PC, setup) == ""
+    assert offer_reason(turbo(**cpu), replace(PC, cores=4, fast_cores=4), setup) == "weak"
+    assert offer_reason(turbo(role="slides"), NVIDIA, setup) == ""
     setup.add_struggled(Rung("large-v3-turbo", "cpu", "int8", 5))
-    assert offer_reason(config(**cpu), PC, setup) == "slow"
+    assert offer_reason(turbo(**cpu), PC, setup) == "slow"
 
 
 def test_offer_is_made_once_per_hardware(tmp_path):
@@ -373,4 +379,4 @@ def test_old_config_keeps_its_model(tmp_path):
                     encoding="utf-8")
     store = ConfigStore(path)
     assert not store.fresh and store.get()["whisper"] == {
-        "role": "speech", "model": "large-v3", "device": "cuda", "compute_type": "int8", "beam_size": 3, "terms": ""}
+        "role": "speech", "model": "large-v3", "device": "cuda", "compute_type": "int8", "beam_size": 3, "terms": "", "live": True}
