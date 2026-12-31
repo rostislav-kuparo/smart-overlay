@@ -259,6 +259,20 @@ def test_backlog_is_reported_and_remembered(cpu, tmp_path, monkeypatch):
     assert not cpu._behind and cpu.backlog() == 0
 
 
+def test_tiny_takes_phrases_one_by_one_and_answers_while_recording(cpu):
+    cpu.rung = autosetup.TINY_RUNG
+    assert cpu.answers_blocked() == ""  # запись идёт, а отвечать можно
+    put(cpu, audio(1), audio(2))
+    cpu._cfg["whisper"]["terms"] = "Потебня; фразеологізм"
+    hints = []
+    take = cpu.joined.transcribe
+    cpu.joined.transcribe = lambda phrase, hotwords="": hints.append(hotwords) or take(phrase)
+    cpu.start()
+    wait_for(lambda: len(cpu.joined.windows) == 2)
+    assert cpu.joined.windows == [[1], [2]]
+    assert "Потебня" in hints[0] and "фразеологізм" in hints[0]
+
+
 # ---------- роли без речи ----------
 
 @pytest.mark.parametrize("role", [autosetup.SLIDES, autosetup.RECEIVE])

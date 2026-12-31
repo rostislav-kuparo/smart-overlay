@@ -58,8 +58,8 @@ MESSAGES: dict[str, T] = {
         "Відеокарта недоступна — розпізнаю на процесорі (повільніше)…",
         "GPU unavailable — transcribing on the CPU (slower)…",
     ),
-    "status.whisper_failed": T("Whisper не запустился: {error}", "Whisper не запустився: {error}",
-                               "Whisper failed to start: {error}"),
+    "status.whisper_failed": T("Распознавание не запустилось: {error}", "Розпізнавання не запустилося: {error}",
+                               "Speech recognition failed to start: {error}"),
     "status.no_audio": T("Нет доступа к звуку: {error}", "Немає доступу до звуку: {error}",
                          "Can't capture audio: {error}"),
     "status.listening": T("Слушаю", "Слухаю", "Listening"),
@@ -920,6 +920,20 @@ MESSAGES: dict[str, T] = {
         "Распознаёт речь малой моделью: украинскую — с заметными ошибками. Пригодится, если в группе больше некому.",
         "Розпізнає мовлення малою моделлю: українське — з помітними помилками. Стане в пригоді, якщо в групі більше нікому.",
         "Recognizes speech with the small model, with noticeable errors in Ukrainian. Useful if no one else in the group can."),
+    "setup.role_light": T("Лёгкая", "Легка", "Light"),
+    "setup.role_tiny_text": T(
+        "Распознаёт украинскую, русскую и английскую речь лёгкой моделью почти так же точно, как большой, записывает "
+        "слайды и отметки. Видеокарта не нужна.",
+        "Розпізнає українське, російське та англійське мовлення легкою моделлю майже так само точно, як великою, "
+        "записує слайди та позначки. Відеокарта не потрібна.",
+        "Recognizes Ukrainian, Russian and English speech with a light model almost as accurately as with the large one, "
+        "records slides and marks. No GPU needed."),
+    "setup.why_tiny": T("Подойдёт {rung}: почти не нагружает ПК и отвечает на вопросы даже во время записи.",
+                        "Підійде {rung}: майже не навантажує ПК і відповідає на питання навіть під час запису.",
+                        "{rung} fits: it barely loads the PC and answers questions even while recording."),
+    "setup.offer_tiny": T("Появилась лёгкая модель TinyASR: на этом ПК она распознаёт речь намного быстрее и не хуже нынешней",
+                          "З'явилася легка модель TinyASR: на цьому ПК вона розпізнає мовлення набагато швидше й не гірше за нинішню",
+                          "There's a new light model, TinyASR: on this PC it recognizes speech much faster and no worse"),
     "setup.role_slides": T("Только слайды и отметки", "Лише слайди та позначки", "Slides and marks only"),
     "setup.role_slides_text": T("Речь не распознаётся. Слайды лекции и ваши отметки записываются и могут отправляться в группу.",
                                 "Мовлення не розпізнається. Слайди лекції та ваші позначки записуються й можуть надсилатися в групу.",
@@ -946,9 +960,12 @@ MESSAGES: dict[str, T] = {
                              "{rung} fits: it is light on the CPU."),
     "setup.why_small": T("Подойдёт {rung}: нагружает ПК меньше.", "Підійде {rung}: навантажує ПК менше.",
                          "{rung} fits: it puts less load on the PC."),
-    "setup.cannot_full": T("Нужна видеокарта NVIDIA с 2 ГБ свободной видеопамяти или процессор от 6 ядер и 12 ГБ памяти.",
-                           "Потрібна відеокарта NVIDIA з 2 ГБ вільної відеопам'яті або процесор від 6 ядер і 12 ГБ пам'яті.",
-                           "Needs an NVIDIA GPU with 2 GB of free video memory, or a CPU with 6+ cores and 12 GB of memory."),
+    "setup.cannot_full": T("Нужен процессор с AVX2 от 2 ядер и 4 ГБ памяти, а для языков, кроме украинского, русского и английского, — "
+                           "видеокарта NVIDIA с 2 ГБ свободной видеопамяти или процессор от 6 ядер и 12 ГБ памяти.",
+                           "Потрібен процесор з AVX2 від 2 ядер і 4 ГБ пам'яті, а для мов, крім української, російської та англійської, — "
+                           "відеокарта NVIDIA з 2 ГБ вільної відеопам'яті або процесор від 6 ядер і 12 ГБ пам'яті.",
+                           "Needs a CPU with AVX2, 2+ cores and 4 GB of memory; for languages other than Ukrainian, Russian and English — "
+                           "an NVIDIA GPU with 2 GB of free video memory, or a CPU with 6+ cores and 12 GB of memory."),
     "setup.cannot_vram": T("Нужно 2 ГБ свободной видеопамяти: закройте игру или браузер и откройте это окно снова.",
                            "Потрібно 2 ГБ вільної відеопам'яті: закрийте гру чи браузер і відкрийте це вікно знову.",
                            "Needs 2 GB of free video memory: close a game or the browser and open this window again."),

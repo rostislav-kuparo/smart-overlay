@@ -346,13 +346,16 @@ SCHEMA: tuple[Section, ...] = (
                   ("slides", T("Только слайды и отметки", "Лише слайди та позначки", "Slides and marks only")),
                   ("receive", T("Только получать конспекты", "Лише отримувати конспекти", "Only receive notes")),
               )),
-        Field("model", "large-v3-turbo", T("Модель Whisper", "Модель Whisper", "Whisper model"),
+        Field("model", "large-v3-turbo", T("Модель распознавания", "Модель розпізнавання", "Recognition model"),
               T("Скачивается при первом запуске. Модели меньше работают быстрее, но ошибаются чаще.",
                 "Завантажується під час першого запуску. Менші моделі працюють швидше, але частіше помиляються.",
                 "Downloaded on first run. Smaller models are faster but make more mistakes."),
               kind="select", options=(
                   ("large-v3-turbo", T("large-v3-turbo — лучший баланс (1,6 ГБ)", "large-v3-turbo — найкращий баланс (1,6 ГБ)",
                                        "large-v3-turbo — best balance (1.6 GB)")),
+                  ("tinyasr", T("TinyASR — без видеокарты, очень быстрая (40 МБ; укр., рус., англ.)",
+                                "TinyASR — без відеокарти, дуже швидка (40 МБ; укр., рос., англ.)",
+                                "TinyASR — no GPU, very fast (40 MB; Ukrainian, Russian, English)")),
                   ("large-v3", T("large-v3 — точнее, медленнее (3 ГБ)", "large-v3 — точніша, повільніша (3 ГБ)",
                                  "large-v3 — more accurate, slower (3 GB)")),
                   ("medium", T("medium (1,5 ГБ)", "medium (1,5 ГБ)", "medium (1.5 GB)")),
@@ -362,12 +365,12 @@ SCHEMA: tuple[Section, ...] = (
         Field("device", "cuda", T("Где распознавать", "Де розпізнавати", "Run on"), kind="select", options=(
             ("cuda", T("Видеокарта NVIDIA (CUDA)", "Відеокарта NVIDIA (CUDA)", "NVIDIA GPU (CUDA)")),
             ("cpu", T("Процессор — медленно", "Процесор — повільно", "CPU — slow")),
-        ), help=T("На процессоре фразы распознаются по несколько сразу, поэтому во время записи лекции ответы на вопросы "
-                  "выключены.",
-                  "На процесорі фрази розпізнаються по кілька одразу, тому під час запису лекції відповіді на питання "
-                  "вимкнені.",
-                  "On the CPU several phrases are recognized at once, so answers to questions are off while a lecture is "
-                  "being recorded.")),
+        ), help=T("TinyASR всегда работает на процессоре. Whisper на процессоре распознаёт по несколько "
+                  "фраз сразу, поэтому во время записи лекции ответы на вопросы выключены.",
+                  "TinyASR завжди працює на процесорі. Whisper на процесорі розпізнає по кілька фраз "
+                  "одразу, тому під час запису лекції відповіді на питання вимкнені.",
+                  "TinyASR always runs on the CPU. Whisper on the CPU recognizes several phrases at once, "
+                  "so answers to questions are off while a lecture is being recorded.")),
         Field("compute_type", "float16", T("Точность вычислений", "Точність обчислень", "Compute precision"),
               T("Для процессора выберите int8.", "Для процесора виберіть int8.", "Choose int8 for the CPU."),
               kind="select", options=(
@@ -382,6 +385,13 @@ SCHEMA: tuple[Section, ...] = (
               T("1 — чуть быстрее, 5 — чуть точнее.", "1 — трохи швидше, 5 — трохи точніше.",
                 "1 is slightly faster, 5 slightly more accurate."),
               min=1, max=10, step=1),
+        Field("terms", "", T("Термины и фамилии", "Терміни та прізвища", "Terms and names"),
+              T("Редкие слова ваших занятий, через запятую: «Потебня, фразеологізм, Шевельов». TinyASR будет писать их "
+                "правильнее; учитываются первые 60. На Whisper не влияет.",
+                "Рідкісні слова ваших занять, через кому: «Потебня, фразеологізм, Шевельов». TinyASR писатиме їх "
+                "правильніше; враховуються перші 60. На Whisper не впливає.",
+                "Rare words from your classes, comma-separated. TinyASR will spell them better; the first 60 are used. "
+                "Doesn't affect Whisper.")),
     ), restart=True),
     Section("detector", T("Определение вопросов", "Визначення питань", "Question detection"), (
         Field("auto_answer", True, T("Отвечать автоматически", "Відповідати автоматично", "Answer automatically"),

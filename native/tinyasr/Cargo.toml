@@ -1,0 +1,19 @@
+[package]
+name = "smart-overlay-tinyasr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "tinyasr"
+crate-type = ["cdylib"]
+
+[dependencies]
+engine = { package = "tinyasr", path = "engine" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"  # у самого движка — abort: его сбой закрыл бы всю программу
+strip = true

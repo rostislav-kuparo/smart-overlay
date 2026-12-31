@@ -51,6 +51,8 @@ def size(mb: float) -> str:
 
 
 def rung_name(rung: Rung) -> str:
+    if rung.model == models.TINY:
+        return f"TinyASR · {msg('setup.on_cpu')}"
     where = msg("setup.on_gpu") if rung.device == "cuda" else msg("setup.on_cpu")
     return f"{rung.model} · {where} · {rung.compute_type}"
 
@@ -149,7 +151,7 @@ class SetupFlow(QObject):
             if stopped is not None:
                 stopped.wait_stopped(UNLOAD_WAIT_S)
             hw = self.hw(again=True)
-            rungs = autosetup.ladder(hw, self._choice == BACKUP, self.setup.struggled_on(hw))
+            rungs = autosetup.ladder(hw, self._choice == BACKUP, self.setup.struggled_on(hw), language)
 
             def progress(step: str, rung: Rung, part: float) -> None:
                 self._progress = {"step": step, "rung": rung, "part": part}
@@ -228,7 +230,7 @@ class SetupFlow(QObject):
             return
         self._cancel.set()
         self._speech = speech if speech in (*dict(LANGUAGES), "auto") else ""
-        rung = next(iter(autosetup.ladder(self.hw())), None)
+        rung = next(iter(autosetup.ladder(self.hw(), language=self._language())), None)
         log.info("Подбор пропущен, по таблице: %s", rung or "только слайды")
         self._proposal = (rung, None)
         self._remember("skipped", rung, None)
@@ -301,30 +303,38 @@ class SetupFlow(QObject):
         return [{"label": msg(f"setup.hw_{key}"), "value": value} for key, value in lines]
 
     def _roles(self, hw: Hardware, cfg: dict) -> list[dict]:
-        rungs = autosetup.ladder(hw, struggled=self.setup.struggled_on(hw))
-        small = autosetup.ladder(hw, small_only=True, struggled=self.setup.struggled_on(hw))
+        options = {"struggled": self.setup.struggled_on(hw),
+                   "language": self._speech or ("uk" if self.fresh else cfg["language"]["speech"])}
+        rungs = autosetup.ladder(hw, **options)
+        small = autosetup.ladder(hw, small_only=True, **options)
         best = rungs[0] if rungs else None
         recommended = SLIDES if best is None else FULL if best.full else BACKUP
         roles = []
         for role in ROLES:
             rung = {FULL: best if best and best.full else None, BACKUP: small[0] if small else None}.get(role)
             enabled = rung is not None or role in (SLIDES, RECEIVE)
-            lines = [msg(f"setup.role_{role}_text")]
+            if role == BACKUP and best is not None and best.model == models.TINY:
+                continue  # легче и так некуда, а small только хуже
+            light = rung is not None and rung.model == models.TINY
+            lines = [msg("setup.role_tiny_text" if light else f"setup.role_{role}_text")]
             if rung is not None:
                 why = "small" if role == BACKUP and best.full else self._why(rung, hw)
                 lines.append(msg(f"setup.why_{why}", rung=rung_name(rung)))
                 mb = models.to_download_mb(rung.model)
                 lines.append(msg("setup.download", size=size(mb)) if mb else msg("setup.no_download"))
-                if rung.device == "cpu":
+                if rung.joins:
                     lines.append(msg("answers.blocked_recording"))
             elif not enabled:
                 lines.append(msg(f"setup.cannot_{self._cannot(role, hw)}"))
-            roles.append({"id": role, "title": msg(f"setup.role_{role}"), "text": lines, "enabled": enabled,
+            roles.append({"id": role, "title": msg("setup.role_light" if light and role == BACKUP else f"setup.role_{role}"),
+                          "text": lines, "enabled": enabled,
                           "download": rung is not None and models.to_download_mb(rung.model) > 0, "recommended": role == recommended})
         return roles
 
     @staticmethod
     def _why(rung: Rung, hw: Hardware) -> str:
+        if rung.model == models.TINY:
+            return "tiny"
         if rung.device == "cpu":
             return "cpu_full" if rung.full else "cpu_small"
         if not rung.full:
@@ -362,14 +372,15 @@ class SetupFlow(QObject):
             if self._outcome is not None:
                 text.insert(0, msg("setup.too_weak"))
             return {"title": msg(f"setup.role_{role}"), "text": text}
-        text = [msg("setup.role_full_text" if rung.full else "setup.role_backup_text")]
+        text = [msg("setup.role_tiny_text" if rung.model == models.TINY else
+                    "setup.role_full_text" if rung.full else "setup.role_backup_text")]
         if speed is not None:
             text.append(msg("setup.speed", short=number(speed.short), long=number(speed.long)))
         if self._skipped:
             text.append(msg("setup.skipped"))
         if not autosetup.answers_possible(rung, speed):
             text.append(msg("answers.blocked_slow"))
-        elif rung.device == "cpu":
+        elif rung.joins:
             text.append(msg("answers.blocked_recording"))
         if self.phase == DONE and (mb := models.to_download_mb(rung.model)):
             text.append(msg("setup.will_download", size=size(mb)))

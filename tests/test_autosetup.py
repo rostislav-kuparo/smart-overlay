@@ -31,8 +31,12 @@ def names(rungs):
     return [f"{r.model.removeprefix('large-v3-')} {r.device} {r.compute_type}" for r in rungs]
 
 
+# Польского TinyASR не знает: на нём проверяется, что выбор моделей Whisper остался прежним
+WHISPER = {"language": "pl"}
+
+
 def first(hw, **kwargs):
-    return next(iter(names(ladder(hw, **kwargs))), "")
+    return next(iter(names(ladder(hw, **WHISPER | kwargs))), "")
 
 
 # ---------- таблица ----------
@@ -75,27 +79,53 @@ def test_table_cpu(change, expected):
 
 
 def test_weak_models_are_never_picked():
-    """base и tiny украинский не распознают — лучше честно остаться без речи."""
+    """Whisper base и tiny украинский не распознают — лучше честно остаться без речи."""
     for free in (None, 0, 600, 1200, 2000, 3500, 9000):
         for types in ((), RTX, GTX10):
             for cores in (None, 1, 2, 4, 8):
                 for ram in (None, 2, 8, 32):
                     hw = replace(NVIDIA, vram_free_mb=free, cuda_types=types, cores=cores, fast_cores=cores, ram_gb=ram)
-                    assert {r.model for r in ladder(hw)} <= {"large-v3-turbo", "small"}
+                    assert {r.model for r in ladder(hw)} <= {"large-v3-turbo", "small", "tinyasr"}
 
 
 def test_nothing_known_is_not_fatal():
-    assert names(ladder(Hardware())) == ["small cpu int8"]
+    assert names(ladder(Hardware())) == ["tinyasr cpu int8", "small cpu int8"]
 
 
 def test_backup_role_struggled_and_disk(nothing_cached):
     assert set(names(ladder(NVIDIA, small_only=True))) == {
-        "small cuda int8_float16", "small cuda int8_float32", "small cpu int8"}
+        "tinyasr cpu int8", "small cuda int8_float16", "small cuda int8_float32", "small cpu int8"}
     assert first(PC, struggled=(Rung("large-v3-turbo", "cpu", "int8", 1),)) == "small cpu int8"
     assert first(replace(NVIDIA, disk_free_gb=2)) == "small cuda int8_float16"  # 1,6 ГБ не влезет
     assert first(replace(PC, disk_free_gb=0.1)) == ""
     nothing_cached.add("large-v3-turbo")
     assert first(replace(NVIDIA, disk_free_gb=0.1)) == "turbo cuda float16"  # уже скачана
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({}, ["tinyasr", "large-v3-turbo", "small"]),
+    ({"cores": 4, "fast_cores": 4}, ["tinyasr", "small"]),
+    ({"cores": 2, "fast_cores": 2, "ram_gb": 3.9}, ["tinyasr"]),  # раньше такому ПК оставались только слайды
+    ({"cores": 2, "fast_cores": 2, "ram_gb": 2}, []),
+    ({"avx2": False}, []),
+])
+def test_tiny_comes_first_on_the_cpu(change, expected):
+    assert [r.model for r in ladder(replace(PC, **change))] == expected
+    assert [r.model for r in ladder(replace(PC, **change), language="auto")] == expected
+
+
+def test_tiny_and_the_gpu():
+    assert names(ladder(NVIDIA))[:4] == ["turbo cuda float16", "turbo cuda int8_float16", "turbo cuda int8_float32",
+                                         "tinyasr cpu int8"]
+    assert names(ladder(replace(NVIDIA, vram_free_mb=1500)))[0] == "tinyasr cpu int8"  # точнее, чем small на видеокарте
+    assert names(ladder(NVIDIA, small_only=True))[0] == "tinyasr cpu int8"
+
+
+def test_tiny_ignores_gpu_settings_and_does_not_join_phrases():
+    rung = Rung.of(config(model="tinyasr", device="cuda", compute_type="float16"))
+    assert (rung.device, rung.compute_type, rung.joins) == ("cpu", "int8", False)
+    assert Rung("small", "cpu", "int8", 1).joins and not TURBO_GPU.joins
+    assert rung.full and answers_possible(rung, None)
 
 
 # ---------- железо ----------
@@ -138,14 +168,14 @@ TURBO_GPU = Rung("large-v3-turbo", "cuda", "float16", 5)
 
 
 def test_load_plan_goes_down_in_precision_then_to_the_cpu(nothing_cached):
-    assert names(load_plan(TURBO_GPU, NVIDIA)) == [
+    assert names(load_plan(TURBO_GPU, NVIDIA, **WHISPER)) == [
         "turbo cuda float16", "turbo cuda int8_float16", "turbo cuda int8_float32",
         "turbo cpu int8", "small cuda int8_float16", "small cuda int8_float32", "small cpu int8"]
     weak = replace(NVIDIA, cores=4, fast_cores=4)  # та же большая модель на четырёх ядрах отстанет навсегда
     assert "turbo cpu int8" not in names(load_plan(TURBO_GPU, weak))
-    assert names(load_plan(TURBO_GPU, weak))[-1] == "small cpu int8"
+    assert names(load_plan(TURBO_GPU, weak, **WHISPER))[-1] == "small cpu int8"
     nothing_cached.add("small")  # урок уже идёт: скачанная важнее лучшей
-    plan = names(load_plan(TURBO_GPU, replace(NVIDIA, vram_free_mb=100)))
+    plan = names(load_plan(TURBO_GPU, replace(NVIDIA, vram_free_mb=100), **WHISPER))
     assert plan.index("small cpu int8") < plan.index("turbo cpu int8")
 
 
@@ -159,7 +189,18 @@ def test_load_plan_keeps_the_choice_of_a_person():
     # А свой выбор — по свободной видеопамяти на сейчас
     assert load_plan(TURBO_GPU, replace(NVIDIA, vram_free_mb=2500), TURBO_GPU)[0].compute_type == "int8_float16"
     assert load_plan(TURBO_GPU, NVIDIA, TURBO_GPU)[0] == TURBO_GPU
-    assert names(load_plan(TURBO_GPU, PC, TURBO_GPU)) == ["turbo cpu int8", "small cpu int8"]
+    assert names(load_plan(TURBO_GPU, PC, TURBO_GPU, **WHISPER)) == ["turbo cpu int8", "small cpu int8"]
+
+
+def test_load_plan_falls_back_to_tiny_first(nothing_cached):
+    nothing_cached.add("small")  # 39 МБ скачаются быстрее, чем small успеет наошибаться
+    assert names(load_plan(TURBO_GPU, NVIDIA))[3] == "tinyasr cpu int8"
+    assert names(load_plan(TURBO_GPU, PC, TURBO_GPU))[0] == "tinyasr cpu int8"
+    assert names(load_plan(Rung("large-v3-turbo", "cpu", "int8", 1), PC)) == [
+        "turbo cpu int8", "tinyasr cpu int8", "small cpu int8"]
+    tiny = Rung("tinyasr", "cpu", "int8", 7)
+    assert load_plan(tiny, PC) == [tiny, Rung("small", "cpu", "int8", 1)]
+    assert load_plan(tiny, PC, language="pl")[1:] == [Rung("small", "cpu", "int8", 1)]
 
 
 # ---------- тест скорости ----------
@@ -185,7 +226,7 @@ class Machine:
         return Transcriber()
 
     def fit(self, hw, **kwargs):
-        return fit(hw, ladder(hw), "uk", lambda *args: None, lambda: False, self.make, **kwargs)
+        return fit(hw, ladder(hw, **WHISPER), "pl", lambda *args: None, lambda: False, self.make, **kwargs)
 
 
 @pytest.fixture
@@ -308,7 +349,11 @@ def test_configured_pc_is_offered_only_when_something_is_wrong(tmp_path):
     assert offer_reason(config(), PC, setup) == "no_cuda"
     cpu = {"device": "cpu", "compute_type": "int8"}
     assert offer_reason(config(**cpu), NVIDIA, setup) == "cuda"
-    assert offer_reason(config(**cpu), PC, setup) == ""
+    assert offer_reason(config(**cpu), PC, setup) == "tiny"
+    assert offer_reason(config(model="tinyasr"), NVIDIA, setup) == ""  # выбрал сам
+    polish = config(**cpu)
+    polish["language"]["speech"] = "pl"
+    assert offer_reason(polish, PC, setup) == ""
     assert offer_reason(config(**cpu), replace(PC, cores=4, fast_cores=4), setup) == "weak"
     assert offer_reason(config(role="slides"), NVIDIA, setup) == ""
     setup.add_struggled(Rung("large-v3-turbo", "cpu", "int8", 5))
@@ -328,4 +373,4 @@ def test_old_config_keeps_its_model(tmp_path):
                     encoding="utf-8")
     store = ConfigStore(path)
     assert not store.fresh and store.get()["whisper"] == {
-        "role": "speech", "model": "large-v3", "device": "cuda", "compute_type": "int8", "beam_size": 3}
+        "role": "speech", "model": "large-v3", "device": "cuda", "compute_type": "int8", "beam_size": 3, "terms": ""}

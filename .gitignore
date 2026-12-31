@@ -8,3 +8,5 @@ dist/
 # личные настройки (могут содержать ключ API) хранятся в %APPDATA%\SmartOverlay, но на всякий случай:
 config.toml
 *.log
+native/tinyasr/engine/
+native/tinyasr/target/

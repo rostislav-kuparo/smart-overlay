@@ -53,21 +53,41 @@ def test_first_run_picks_tests_and_applies(flow):
     page = f.state()
     assert page["phase"] == CHOOSE and page["fresh"] and page["speech"] == "uk"
     assert [r["id"] for r in page["roles"] if r["recommended"]] == ["full"]
-    assert any("1,6 ГБ" in line for line in page["roles"][0]["text"])
-    f.start("full", "uk")
+    assert any("39 МБ" in line for line in page["roles"][0]["text"])
+    f.start("full", "pl")
     f.wait()
     assert f.phase == DONE and f.whisper() == {
-        "role": "speech", "model": "large-v3-turbo", "device": "cpu", "compute_type": "int8", "beam_size": 1}
-    assert f.store.get()["language"]["speech"] == "uk"
+        "role": "speech", "model": "large-v3-turbo", "device": "cpu", "compute_type": "int8", "beam_size": 1,
+        "terms": ""}
+    assert f.store.get()["language"]["speech"] == "pl"
     assert f.log[-1] == "release" and f.log.count("release") >= 1
     assert (f.setup.state, f.setup.speed) == ("done", Speed(9, 10))
     result = f.state()["result"]
     assert "large-v3-turbo" in result["title"] and any("10 с" in line for line in result["text"])
 
 
+def test_first_run_without_a_gpu_picks_tiny(flow):
+    f = flow(PC)
+    assert [r["id"] for r in f.state()["roles"]] == ["full", "slides", "receive"]  # запасная была бы только хуже
+    f.start("full", "uk")
+    f.wait()
+    assert f.phase == DONE and Rung.of(f.store.get()) == autosetup.TINY_RUNG
+    result = f.state()["result"]
+    assert result["title"] == "TinyASR · процессор"
+    assert not any("выключены" in line for line in result["text"])  # отвечает и во время записи
+
+
+def test_light_role_on_a_gpu_pc(flow):
+    f = flow(NVIDIA)
+    assert f.state()["roles"][1]["title"] == "Лёгкая"
+    f.start("backup", "uk")
+    f.wait()
+    assert f.whisper()["model"] == "tinyasr"
+
+
 def test_too_slow_pc_gets_the_smaller_model_and_then_slides(flow):
     f = flow(PC, speeds={"turbo cpu int8": (9, 13)})
-    f.start("full", "uk")
+    f.start("full", "pl")
     f.wait()
     assert f.whisper()["model"] == "small" and [a["ok"] for a in f.state()["attempts"]] == [False, True]
 
@@ -84,14 +104,14 @@ def test_pc_that_cannot_recognise_speech(flow):
 
 def test_test_that_fails_everywhere_leaves_slides(flow):
     f = flow(PC, speeds={"turbo cpu int8": (9, 99), "small cpu int8": (9, 99)})
-    f.start("full", "uk")
+    f.start("full", "pl")
     f.wait()
     assert f.whisper()["role"] == "slides" and "не успевает" in " ".join(f.state()["result"]["text"])
 
 
 def test_backup_role_never_takes_the_large_model(flow, downloads):  # noqa: F811
     f = flow(NVIDIA)
-    f.start("backup", "uk")
+    f.start("backup", "pl")
     f.wait()
     assert f.whisper()["model"] == "small" and downloads[0] == ["small"]
 
@@ -111,12 +131,12 @@ def test_skip_uses_the_table_and_second_launch_asks_nothing(flow):
 def test_no_network_then_retry(flow, downloads):  # noqa: F811
     downloads[1]["large-v3-turbo"] = downloads[1]["small"] = 1
     f = flow(PC)
-    f.start("full", "uk")
+    f.start("full", "pl")
     f.wait()
     assert f.phase == FAILED and f.fresh and f.state()["result"]["title"] == "Модель не скачалась"
     assert "release" not in f.log
     downloads[1].clear()
-    f.start("full", "uk")
+    f.start("full", "pl")
     f.wait()
     assert f.phase == DONE and f.whisper()["device"] == "cpu"
 
@@ -189,6 +209,7 @@ def test_memory_taken_by_our_own_model_counts_as_free(flow):
     from dataclasses import replace
 
     f = flow(replace(NVIDIA, vram_free_mb=1500), fresh=False)
+    f._speech = "pl"
     assert [r["id"] for r in f.state()["roles"] if r["recommended"]] == ["backup"]
     f._used_vram = lambda: 2250
     assert [r["id"] for r in f.state()["roles"] if r["recommended"]] == ["full"]
@@ -217,7 +238,7 @@ def test_every_state_has_texts(flow, language):
     f._outcome = autosetup.Outcome([autosetup.Attempt(Rung("small", "cpu", "int8", 1), Speed(1, 2), failure, "сбой")
                                     for failure in ("", "slow", "load", "download", "test")])
     assert len({a["text"] for a in f.state()["attempts"]}) == 5
-    for rung in (None, Rung("small", "cpu", "int8", 1), Rung("large-v3-turbo", "cpu", "int8", 1)):
+    for rung in (None, Rung("small", "cpu", "int8", 1), Rung("large-v3-turbo", "cpu", "int8", 1), autosetup.TINY_RUNG):
         for speed in (None, Speed(9, 9)):
             f._proposal = (rung, speed)
             assert f.state()["result"]["text"]

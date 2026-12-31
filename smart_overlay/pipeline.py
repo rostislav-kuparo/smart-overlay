@@ -330,7 +330,7 @@ class Pipeline:
         конспектом, slow — не успевает за вопросом. Пусто — можно."""
         if self.rung is None:
             return "role"
-        if self.rung.device == "cpu" and self.recording:
+        if self.rung.joins and self.recording:
             return "recording"
         speed = self._setup.speed_of(self.rung) if self._setup is not None else None
         return "" if autosetup.answers_possible(self.rung, speed) else "slow"
@@ -502,7 +502,7 @@ class Pipeline:
         """Сколько фраз из начала очереди распознать одним проходом; 0 — окно ещё собирается."""
         if not items:
             return 0
-        if isinstance(items[0], _Drain) or self.asr_device != "cpu":
+        if isinstance(items[0], _Drain) or self.rung is None or not self.rung.joins:
             return 1
         count, seconds = 0, 0.0
         for item in items:
@@ -527,8 +527,11 @@ class Pipeline:
                 continue
             started = time.monotonic()
             names = user_names(self._cfg)
+            hotwords = ", ".join(names)
+            if self.asr_model == models.TINY and (terms := self._cfg["whisper"]["terms"].strip()):
+                hotwords = ", ".join([*names, *re.split(r"[,;\n]+", terms)])
             try:
-                results = self._transcribe([audio for audio, _ in items], ", ".join(names))
+                results = self._transcribe([audio for audio, _ in items], hotwords)
                 log.info("Распознано: фраз %d, %.1f c звука за %.2f c", len(items),
                          sum(len(audio) for audio, _ in items) / 16000, time.monotonic() - started)
                 for (audio, ended_at), (text, quality) in zip(items, results):
@@ -619,7 +622,8 @@ class Pipeline:
         hw = hardware.detect()
         self._threads = hardware.threads(hw)
         wanted = autosetup.Rung.of(self._cfg)
-        self._plan = autosetup.load_plan(wanted, hw, self._setup.rung if self._setup is not None else None)
+        self._plan = autosetup.load_plan(wanted, hw, self._setup.rung if self._setup is not None else None,
+                                         self._cfg["language"]["speech"])
         if not self._plan:
             self._status(msg("status.no_speech"), "error")
         return self._load_next()
@@ -644,14 +648,19 @@ class Pipeline:
             try:
                 if not models.ensure_in_background(rung.model, self._show_download, self._stop.is_set):
                     return None
+                if rung.model == models.TINY:
+                    from .tinyasr import TinyTranscriber
+
+                    return TinyTranscriber(models.ensure(rung.model), self._cfg["language"]["speech"], rung.beam_size,
+                                           self._threads)
                 return Transcriber(models.ensure(rung.model), rung.device, rung.compute_type,
                                    self._cfg["language"]["speech"], rung.beam_size, cpu_threads=self._threads)
             except Exception as e:
-                log.exception("Whisper не запустился: %s", rung)
+                log.exception("Модель не запустилась: %s", rung)
                 error = e
                 if rung.device == "cuda" and autosetup.cuda_broken(e):
                     self._plan = [r for r in self._plan if r.device != "cuda"]
-                if rung.device == "cuda" and self._plan and self._plan[0].device == "cpu":
+                if rung.device == "cuda" and self._plan and self._plan[0].joins:
                     self._status(msg("status.cpu_fallback"), "busy")
         if error is not None:
             self._status(msg("status.whisper_failed", error=error), "error")

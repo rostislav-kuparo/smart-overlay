@@ -2,7 +2,7 @@
 
 Ступень (Rung) — модель, где её считать и с какой точностью. ladder() даёт список ступеней от лучшей к худшей: первая
 выбирается по таблице, следующие нужны, если она не запустилась или не успевает за речью. Пороги — из
-docs/autosetup-notes.md. base и tiny не выбираются никогда: украинский они распознают слишком плохо.
+docs/autosetup-notes.md. Модели Whisper base и tiny не выбираются никогда: украинский они распознают слишком плохо.
 
 Что выбрано и почему — в setup.json рядом с настройками (SetupFile). Выбор, сделанный здесь, отличается от выбора
 человека тем, что записан там: настройки, которые поменяли руками, программа сама не трогает, только предлагает.
@@ -18,7 +18,7 @@ from pathlib import Path
 from . import hardware, models
 from .config import APP_DIR
 from .hardware import Hardware
-from .models import SMALL, TURBO
+from .models import SMALL, TINY, TINY_LANGUAGES, TURBO
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +38,8 @@ VRAM_UNKNOWN_TYPES = ("int8_float16", "int8_float32")  # сколько своб
 # Процессор: ядер и ГБ памяти. Часть памяти забирает встроенная видеокарта, поэтому «12 ГБ» — это 11 с чем-то
 TURBO_CPU = (6, 11.0)
 SMALL_CPU = (4, 7.0)
+TINY_CPU = (2, 3.5)
+QUICK_DOWNLOAD_MB = 100  # такую модель можно скачать и посреди урока
 DISK_SPARE_MB = 1024  # столько места оставляем на диске после скачивания
 
 # Тест скорости: отвечать успеваем, если фраза в 5 с распознаётся за 2,5 с; вести конспект — если 25 с речи за 12,5 с
@@ -57,6 +59,8 @@ class Rung:
     @classmethod
     def of(cls, cfg: dict) -> "Rung":
         w = cfg["whisper"]
+        if w["model"] == TINY:  # видеокарту и точность в настройках она не использует
+            return cls(TINY, "cpu", "int8", w["beam_size"])
         return cls(w["model"], w["device"], w["compute_type"], w["beam_size"])
 
     def put(self, cfg: dict) -> None:
@@ -66,6 +70,11 @@ class Rung:
     def full(self) -> bool:
         """Полная роль; small — запасная: он ошибается примерно в каждом третьем слове."""
         return self.model != SMALL
+
+    @property
+    def joins(self) -> bool:
+        """Whisper на процессоре: фразы склеиваются в окна, и отвечать на вопросы во время записи некогда."""
+        return self.device == "cpu" and self.model != TINY
 
     def __str__(self) -> str:
         return f"{self.model} · {self.device} · {self.compute_type}"
@@ -77,6 +86,9 @@ def _cuda(model: str, compute_type: str) -> Rung:
 
 def _cpu(model: str) -> Rung:
     return Rung(model, "cpu", "int8", 1)
+
+
+TINY_RUNG = Rung(TINY, "cpu", "int8", 4)
 
 
 # ---------- таблица ----------
@@ -94,15 +106,19 @@ def fits(rung: Rung, hw: Hardware) -> bool:
     return hw.vram_free_mb >= need
 
 
-def cpu_rungs(hw: Hardware) -> list[Rung]:
+def cpu_rungs(hw: Hardware, language: str = "uk") -> list[Rung]:
+    """TinyASR — первая: точность как у turbo, а процессор занят в десятки раз меньше. Но языков у неё всего три."""
     if hw.avx2 is False:
         return []
+    tiny = [TINY_RUNG] if language in TINY_LANGUAGES else []
     strength, ram = hw.strength, hw.ram_gb
     if strength is None or ram is None:
-        return [_cpu(SMALL)]  # о чём не узнали — решит тест скорости
+        return [*tiny, _cpu(SMALL)]  # о чём не узнали — решит тест скорости
     if strength >= TURBO_CPU[0] and ram >= TURBO_CPU[1]:
-        return [_cpu(TURBO), _cpu(SMALL)]
-    return [_cpu(SMALL)] if strength >= SMALL_CPU[0] and ram >= SMALL_CPU[1] else []
+        return [*tiny, _cpu(TURBO), _cpu(SMALL)]
+    if strength >= SMALL_CPU[0] and ram >= SMALL_CPU[1]:
+        return [*tiny, _cpu(SMALL)]
+    return tiny if strength >= TINY_CPU[0] and ram >= TINY_CPU[1] else []
 
 
 def _enough_disk(rung: Rung, hw: Hardware) -> bool:
@@ -110,24 +126,25 @@ def _enough_disk(rung: Rung, hw: Hardware) -> bool:
     return not need or hw.disk_free_gb is None or hw.disk_free_gb * 1024 >= need + DISK_SPARE_MB
 
 
-def ladder(hw: Hardware, small_only: bool = False, struggled: tuple = ()) -> list[Rung]:
+def ladder(hw: Hardware, small_only: bool = False, struggled: tuple = (), language: str = "uk") -> list[Rung]:
     """Ступени для этого ПК от лучшей к худшей; пусто — распознавать на нём нечем (остаются слайды и отметки).
 
-    small_only — человек выбрал запасную роль. struggled — ступени, которые на этом ПК уже не успевали.
+    small_only — человек выбрал запасную роль: только лёгкие модели. struggled — ступени, которые на этом ПК уже не успевали.
     """
     big = [_cuda(TURBO, p) for p in PRECISIONS]
     little = [_cuda(SMALL, p) for p in PRECISIONS[1:]]
-    cpu = cpu_rungs(hw)
+    cpu = cpu_rungs(hw, language)
     rungs = [r for r in big if fits(r, hw)]
     if rungs:
         rungs += [r for r in cpu if r.full] + [r for r in little if fits(r, hw)]
     else:
-        rungs = [r for r in little if fits(r, hw)] + [r for r in cpu if r.full]
+        rungs = [r for r in cpu if r == TINY_RUNG] + [r for r in little if fits(r, hw)] + [
+            r for r in cpu if r.full and r != TINY_RUNG]
     rungs += [r for r in cpu if not r.full]
-    return [r for r in rungs if not (small_only and r.full) and r not in struggled and _enough_disk(r, hw)]
+    return [r for r in rungs if not (small_only and r.full and r != TINY_RUNG) and r not in struggled and _enough_disk(r, hw)]
 
 
-def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None) -> list[Rung]:
+def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None, language: str = "uk") -> list[Rung]:
     """Что пробовать при загрузке модели, по порядку. first — из настроек, chosen — что программа подобрала сама.
 
     Выбор человека пробуем как есть. Свой — сверяем со свободной видеопамятью: если её заняла игра, берём точность
@@ -140,7 +157,7 @@ def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None) -> list[Run
         # Модель не влезла на видеокарту ни с какой точностью — small на ней ещё может
         small = [r for r in (_cuda(SMALL, p) for p in PRECISIONS[1:]) if fits(r, hw)] if first.model != SMALL else []
         # Скачанная модель важнее лучшей: урок уже мог начаться, и ждать 1,6 ГБ некогда
-        cpu = sorted(cpu_rungs(hw), key=lambda r: models.cached_path(r.model) is None)
+        cpu = sorted(cpu_rungs(hw, language), key=lambda r: models.to_download_mb(r.model) > QUICK_DOWNLOAD_MB)
         plan = [first, *same]
         if first == chosen:
             plan = [r for r in plan if fits(r, hw)]
@@ -149,7 +166,8 @@ def load_plan(first: Rung, hw: Hardware, chosen: Rung | None = None) -> list[Run
         else:
             plan += small + cpu
     else:
-        plan = [first] + [r for r in cpu_rungs(hw) if not r.full and first.full]
+        plan = [first] + [r for r in cpu_rungs(hw, language) if first.full and (r == TINY_RUNG or not r.full)]
+        plan = [r for r in plan if r is first or r.model != first.model]
     return [r for i, r in enumerate(plan) if r not in plan[:i] and (r == first or _enough_disk(r, hw))]
 
 
@@ -183,6 +201,10 @@ def measure(transcriber, device: str) -> Speed:
 
 
 def make_transcriber(rung: Rung, hw: Hardware, language: str):
+    if rung.model == TINY:
+        from .tinyasr import TinyTranscriber
+
+        return TinyTranscriber(models.ensure(TINY), language, rung.beam_size, hardware.threads(hw))
     from .transcriber import Transcriber
 
     return Transcriber(models.ensure(rung.model), rung.device, rung.compute_type, language, rung.beam_size,
@@ -334,10 +356,10 @@ class SetupFile:
 
 
 def answers_possible(rung: Rung, speed: Speed | None) -> bool:
-    """Успеет ли распознавание за вопросом. Без замера: видеокарта — да, процессор — только с small."""
+    """Успеет ли распознавание за вопросом. Без замера: видеокарта — да, процессор — только с лёгкой моделью."""
     if speed is not None:
         return speed.answers
-    return rung.device == "cuda" or rung.model == SMALL
+    return rung.device == "cuda" or rung.model in (SMALL, TINY)
 
 
 def offer_reason(cfg: dict, hw: Hardware, setup: SetupFile) -> str:
@@ -350,8 +372,13 @@ def offer_reason(cfg: dict, hw: Hardware, setup: SetupFile) -> str:
     current = Rung.of(cfg)
     if current in setup.struggled_on(hw):
         return "slow"
+    if current.model == TINY:
+        return ""
     if current.device == "cuda":
         return "" if hw.cuda else "no_cuda"
     if any(r.device == "cuda" for r in ladder(hw, struggled=setup.struggled_on(hw))[:1]):
         return "cuda"
-    return "weak" if current.full and not any(r.full for r in cpu_rungs(hw)) else ""
+    language = cfg["language"]["speech"]
+    if current.full and not any(r.model == TURBO for r in cpu_rungs(hw, language)):
+        return "weak"
+    return "tiny" if TINY_RUNG in ladder(hw, struggled=setup.struggled_on(hw), language=language) else ""

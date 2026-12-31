@@ -32,7 +32,8 @@ import ctranslate2, faster_whisper, onnxruntime, av, soxr, pyaudiowpatch, mss, P
 import google.genai, anthropic, httpx, httpx2, certifi, tokenizers
 from PySide6 import QtCore, QtGui, QtWidgets
 app = QtWidgets.QApplication([])
-from smart_overlay import app as program
+from smart_overlay import app as program, tinyasr
+tinyasr._library()
 import ctypes
 from ctypes import wintypes
 handles = (wintypes.HMODULE * 2048)()
